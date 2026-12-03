@@ -102,6 +102,9 @@ fun HostEditScreen(
     var startupCommand by remember { mutableStateOf(existing?.startupCommand ?: "") }
     var moshThemeSync by remember { mutableStateOf(existing?.moshThemeSync ?: false) }
     var moshUdpPort by remember { mutableStateOf((existing?.moshUdpPort ?: 0).toString()) }
+    var jumpHostId by remember { mutableStateOf(existing?.jumpHostId) }
+    var jumpMenuOpen by remember { mutableStateOf(false) }
+    val jumpCandidates = remember(existing?.id) { repository.listHosts().filter { it.id != existing?.id } }
 
     Scaffold(
         topBar = {
@@ -138,6 +141,7 @@ fun HostEditScreen(
                                 startupCommand = startupCommand.trim(),
                                 moshThemeSync = moshThemeSync,
                                 moshUdpPort = moshUdpPort.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 0,
+                                jumpHostId = jumpHostId,
                             )
                         onSave(host, password, privateKey)
                     }) { Text(s.editSave) }
@@ -280,6 +284,45 @@ fun HostEditScreen(
                 placeholder = { Text(s.editStartupPlaceholder) },
                 singleLine = true,
             )
+            if (jumpCandidates.isNotEmpty()) {
+                val selectedJump = jumpCandidates.firstOrNull { it.id == jumpHostId }
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = selectedJump?.let { "${it.name} (${it.hostname})" } ?: "-",
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth().clickable { jumpMenuOpen = true },
+                        label = { Text("ProxyJump") },
+                        trailingIcon = {
+                            androidx.compose.material3.IconButton(onClick = { jumpMenuOpen = true }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                            }
+                        },
+                        singleLine = true,
+                    )
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = jumpMenuOpen,
+                        onDismissRequest = { jumpMenuOpen = false },
+                    ) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("-") },
+                            onClick = {
+                                jumpHostId = null
+                                jumpMenuOpen = false
+                            },
+                        )
+                        jumpCandidates.forEach { candidate ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("${candidate.name} (${candidate.hostname})") },
+                                onClick = {
+                                    jumpHostId = candidate.id
+                                    jumpMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             if (connectionMode == ConnectionMode.MOSH) {
                 Row(
                     Modifier.fillMaxWidth(),

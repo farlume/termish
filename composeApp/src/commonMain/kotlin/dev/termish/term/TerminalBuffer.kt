@@ -132,6 +132,9 @@ class TerminalBuffer(
     var defaultFgRgb: Int = 0xd5d8de
     var defaultBgRgb: Int = 0x0e0f13
 
+    /** 终端内联图片存储（iTerm2 OSC 1337 / Kitty Graphics APC）。 */
+    val images: TerminalImageStore = TerminalImageStore()
+
     /** 默认光标色（RGB），用于应答 OSC 12 查询；OSC 12 设置后覆盖。 */
     var defaultCursorRgb: Int = 0x58a6ff
     var applicationKeypad: Boolean = false
@@ -631,6 +634,7 @@ class TerminalBuffer(
     fun leaveAltScreen() {
         if (!altScreen) return
         altScreen = false
+        images.clear()
         cursorRow = 0
         cursorCol = 0
         markChanged()

@@ -175,10 +175,13 @@ fun HostListScreen(
     onStartSftp: (Host) -> Unit,
     onOpenScreen: (Host) -> Unit,
     onCloseAllSessions: (Host) -> Unit,
+    onImportHosts: (List<Host>) -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
+    var importDialogOpen by remember { mutableStateOf(false) }
+    var importConfigText by remember { mutableStateOf("") }
     val searchFocusRequester = remember { FocusRequester() }
     // 搜索展开后等入场动画开始再聚焦，键盘随之弹出
     LaunchedEffect(searchExpanded) {
@@ -247,6 +250,12 @@ fun HostListScreen(
                 TermishLargeHeader(
                     title = s.appTabHosts,
                     actions = {
+                        IconButton(onClick = { importDialogOpen = true }) {
+                            Icon(
+                                Icons.Filled.FolderOpen,
+                                contentDescription = "Import SSH Config",
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 if (searchExpanded) {
@@ -373,6 +382,56 @@ fun HostListScreen(
                 }
             }
         }
+    }
+    if (importDialogOpen) {
+        val parsed =
+            remember(importConfigText) {
+                dev.termish.data.SshConfigParser
+                    .parse(importConfigText)
+            }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { importDialogOpen = false },
+            title = { Text("Import ~/.ssh/config") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = importConfigText,
+                        onValueChange = { importConfigText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 6,
+                        maxLines = 10,
+                        placeholder = { Text("Host mybox\n  HostName 10.0.0.1\n  User root") },
+                    )
+                    Text(
+                        text = "${parsed.size} host(s)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = parsed.isNotEmpty(),
+                    onClick = {
+                        val imported =
+                            dev.termish.data.SshConfigParser.toHosts(
+                                parsed = parsed,
+                                existingHosts = hosts,
+                            )
+                        onImportHosts(imported)
+                        importConfigText = ""
+                        importDialogOpen = false
+                    },
+                ) {
+                    Text(s.terminalConfirm)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { importDialogOpen = false }) {
+                    Text(s.terminalCancel)
+                }
+            },
+        )
     }
 }
 

@@ -36,8 +36,12 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
@@ -54,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -290,25 +295,23 @@ fun TerminalScreen(
     // 固定状态栏高度（px）：沉浸式隐藏状态栏时 statusBarsPadding 会归零，
     // 返回瞬间从无到有 → tab 页内容跳变（用户定位根因）。用记录值固定
     val statusBarTopPx = maxOf(lastStatusBarTop, WindowInsets.statusBars.getTop(screenDensity))
-    Box(Modifier.fillMaxSize().background(pageBackground).onSizeChanged { screenSize = it }) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(top = with(screenDensity) { statusBarTopPx.toDp() }),
-        ) {
-            TerminalTabBar(
-                tabs = tabs,
-                current = current,
-                barBackground = pageBackground,
-                barForeground = pageForeground,
-                onBack = onBack,
-                onSwitch = onSwitchTab,
-                onAdd = onAddSession,
-                onClose = { pendingClose = it },
-                onSftp = onOpenSftpPicker,
-                theme = theme,
-            )
-            when (val tab = current) {
+    val screenWidthDp = with(screenDensity) { screenSize.width.toDp() }
+    val canSplit = screenWidthDp >= 720.dp && tabs.size >= 2
+    var splitEnabled by remember { mutableStateOf(false) }
+    val secondaryTab =
+        if (canSplit && splitEnabled) {
+            tabs.firstOrNull { it.id != current.id }
+        } else {
+            null
+        }
+
+    @Composable
+    fun RenderTabContent(
+        tab: SessionTab,
+        modifier: Modifier = Modifier,
+    ) {
+        Box(modifier) {
+            when (tab) {
                 is SessionTab.Terminal ->
                     TerminalBody(
                         controller = tab.controller,
@@ -354,6 +357,43 @@ fun TerminalScreen(
                         onBack = onBack,
                         onReconnect = { onReconnectScreen(tab) },
                     )
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(pageBackground).onSizeChanged { screenSize = it }) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(top = with(screenDensity) { statusBarTopPx.toDp() }),
+        ) {
+            TerminalTabBar(
+                tabs = tabs,
+                current = current,
+                barBackground = pageBackground,
+                barForeground = pageForeground,
+                onBack = onBack,
+                onSwitch = onSwitchTab,
+                onAdd = onAddSession,
+                onClose = { pendingClose = it },
+                onSftp = onOpenSftpPicker,
+                theme = theme,
+                canSplit = canSplit,
+                splitEnabled = splitEnabled,
+                onToggleSplit = { splitEnabled = !splitEnabled },
+            )
+            if (secondaryTab != null) {
+                Row(Modifier.fillMaxSize()) {
+                    RenderTabContent(current, Modifier.weight(1f).fillMaxSize())
+                    Box(
+                        Modifier
+                            .size(width = 1.dp, height = 2000.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    RenderTabContent(secondaryTab, Modifier.weight(1f).fillMaxSize())
+                }
+            } else {
+                RenderTabContent(current, Modifier.fillMaxSize())
             }
         }
 
@@ -497,6 +537,49 @@ private fun TerminalBody(
     var gitPanelOpen by remember { mutableStateOf(false) }
     // 右下角功能菜单展开状态（语音 / Git / 未来功能）
     var toolMenuOpen by remember { mutableStateOf(false) }
+
+    // ---- 终端端口转发 ----
+    var portForwardDialogOpen by remember(controller) { mutableStateOf(false) }
+    var portForwardInput by remember(controller) { mutableStateOf("") }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+
+    // ---- 终端内联图片全屏预览 ----
+    var previewImageBytes by remember(controller) { mutableStateOf<ByteArray?>(null) }
+    val imageSaver =
+        rememberFileSaver { _, sink ->
+            val bytes = previewImageBytes
+            if (bytes != null) {
+                runCatching {
+                    sink.write(bytes)
+                }.also { sink.close() }
+                scope.launch { snackbar.showSnackbar(s.terminalCopied) }
+            } else {
+                sink.close()
+            }
+        }
+
+    // ---- 终端内容搜索 ----
+    var searchOpen by remember(controller) { mutableStateOf(false) }
+    var searchQuery by remember(controller) { mutableStateOf("") }
+    var activeSearchIndex by remember(controller) { mutableIntStateOf(0) }
+    var searchScrollSeq by remember(controller) { mutableIntStateOf(0) }
+    val searchMatches =
+        remember(searchOpen, searchQuery, controller.frame) {
+            if (searchOpen && searchQuery.isNotEmpty()) {
+                dev.termish.term.TerminalSearch
+                    .search(controller.buffer, searchQuery)
+            } else {
+                emptyList()
+            }
+        }
+    LaunchedEffect(searchOpen, searchQuery) {
+        if (searchOpen && searchMatches.isNotEmpty()) {
+            activeSearchIndex = searchMatches.lastIndex
+            searchScrollSeq++
+        } else {
+            activeSearchIndex = 0
+        }
+    }
 
     // ---- 终端文件上传（菜单项：选目录 → 系统文件选择器 → SFTP 流式上传）----
     val uploader = remember(controller) { TerminalFileUploader(controller, scope) }
@@ -733,6 +816,67 @@ private fun TerminalBody(
     }
 
     // 上传目标目录选择对话框：当前目录（探测到才出现）/ 临时目录，卡片式选项
+    if (portForwardDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { portForwardDialogOpen = false },
+            title = { Text("SSH Port Forward") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = portForwardInput,
+                            onValueChange = { portForwardInput = it.filter { ch -> ch.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("3000 / 5173 / 8080") },
+                            singleLine = true,
+                        )
+                        Button(
+                            onClick = {
+                                val port = portForwardInput.toIntOrNull()
+                                if (port != null && port in 1..65535) {
+                                    controller.startPortForward(port)
+                                    portForwardInput = ""
+                                }
+                            },
+                        ) {
+                            Text("+")
+                        }
+                    }
+                    controller.portForwards.forEach { fwd ->
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { uriHandler.openUri("http://127.0.0.1:${fwd.localPort}") }
+                                    .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "127.0.0.1:${fwd.localPort} -> ${fwd.remoteHost}:${fwd.remotePort}",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { controller.stopPortForward(fwd.localPort) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = null)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { portForwardDialogOpen = false }) {
+                    Text(s.terminalConfirm)
+                }
+            },
+        )
+    }
+
     if (uploadDirDialog) {
         AlertDialog(
             onDismissRequest = { uploadDirDialog = false },
@@ -970,6 +1114,40 @@ private fun TerminalBody(
                                 clipboard.setText(AnnotatedString(text))
                                 scope.launch { snackbar.showSnackbar(s.terminalCopied) }
                             },
+                            onOpenPath = { rawPath ->
+                                scope.launch {
+                                    val wd =
+                                        runCatching {
+                                            TerminalGitCommandRunner(controller).fetchWorkdir()
+                                        }.getOrNull()
+                                    val resolved =
+                                        dev.termish.term.TerminalLinkDetector
+                                            .resolveRemotePath(rawPath, wd)
+                                    if (resolved != null) {
+                                        val dir =
+                                            if (resolved.endsWith("/") || !resolved.substringAfterLast('/').contains('.')) {
+                                                resolved
+                                            } else {
+                                                resolved.substringBeforeLast('/').ifEmpty { "/" }
+                                            }
+                                        onOpenSftpForHost(controller.host, dir)
+                                    } else {
+                                        clipboard.setText(AnnotatedString(rawPath))
+                                        snackbar.showSnackbar(s.terminalCopied)
+                                    }
+                                }
+                            },
+                            onOpenImage = { bytes -> previewImageBytes = bytes },
+                            searchMatches = searchMatches,
+                            activeSearchMatchIndex =
+                                if (searchMatches.isNotEmpty()) {
+                                    activeSearchIndex.coerceIn(0, searchMatches.lastIndex)
+                                } else {
+                                    -1
+                                },
+                            searchScrollRow =
+                                searchMatches.getOrNull(activeSearchIndex.coerceIn(0, (searchMatches.size - 1).coerceAtLeast(0)))?.absRow,
+                            searchScrollSeq = searchScrollSeq,
                             modifier =
                                 Modifier
                                     .fillMaxSize()
@@ -1051,6 +1229,65 @@ private fun TerminalBody(
                     modifier = Modifier.align(Alignment.Center).fillMaxSize(),
                 )
 
+                // 内联图片全屏预览浮层（支持点击缩放/保存/关闭）
+                previewImageBytes?.let { imgBytes ->
+                    val bmp = remember(imgBytes) { dev.termish.util.decodeImage(imgBytes) }
+                    var zoomed by remember(imgBytes) { mutableStateOf(false) }
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.92f))
+                                .clickable { zoomed = !zoomed },
+                    ) {
+                        if (bmp != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = bmp,
+                                contentDescription = null,
+                                contentScale =
+                                    if (zoomed) {
+                                        androidx.compose.ui.layout.ContentScale.Crop
+                                    } else {
+                                        androidx.compose.ui.layout.ContentScale.Fit
+                                    },
+                                modifier = Modifier.fillMaxSize().padding(16.dp),
+                            )
+                        }
+                        Row(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color.Black.copy(alpha = 0.6f),
+                            ) {
+                                IconButton(onClick = { imageSaver("terminal-image.png") }) {
+                                    Icon(
+                                        Icons.Filled.Upload,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color.Black.copy(alpha = 0.6f),
+                            ) {
+                                IconButton(onClick = { previewImageBytes = null }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 屏幕小窗（画中画）：右上角悬浮远程画面，点击 = 就地全屏
                 // （全屏覆盖层在 TerminalScreen 根层，见 TerminalScreen）。
                 // ⚠️ 收起动画期间不显示小窗（等 expandAnim 归零）：否则小窗与
@@ -1073,6 +1310,88 @@ private fun TerminalBody(
                     }
                 }
 
+                // 顶部终端内容搜索栏
+                if (searchOpen) {
+                    Surface(
+                        tonalElevation = 4.dp,
+                        shadowElevation = 4.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                                decorationBox = { inner ->
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            s.terminalSearchHint,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    inner()
+                                },
+                            )
+                            val countLabel =
+                                if (searchMatches.isEmpty()) {
+                                    "0/0"
+                                } else {
+                                    "${activeSearchIndex.coerceIn(0, searchMatches.lastIndex) + 1}/${searchMatches.size}"
+                                }
+                            Text(
+                                countLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        activeSearchIndex =
+                                            if (activeSearchIndex <= 0) searchMatches.lastIndex else activeSearchIndex - 1
+                                        searchScrollSeq++
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null)
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        activeSearchIndex =
+                                            if (activeSearchIndex >= searchMatches.lastIndex) 0 else activeSearchIndex + 1
+                                        searchScrollSeq++
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
+                            }
+                            IconButton(
+                                onClick = {
+                                    searchOpen = false
+                                    searchQuery = ""
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = null)
+                            }
+                        }
+                    }
+                }
+
                 // 右下角功能菜单：+ 展开（上传 / 文件管理 / Git，可扩展）。
                 // 语音已移至屏幕正中常驻按钮，不进菜单。屏幕全屏时隐藏。
                 if (!pipFullscreen && voiceState == VoiceUiState.IDLE) {
@@ -1081,6 +1400,34 @@ private fun TerminalBody(
                         onMenuOpenChange = { toolMenuOpen = it },
                         items =
                             listOf(
+                                CanvasMenuAction(
+                                    id = "search",
+                                    label = s.terminalSearch,
+                                    icon = Icons.Filled.Search,
+                                    onClick = {
+                                        toolMenuOpen = false
+                                        searchOpen = true
+                                    },
+                                ),
+                                CanvasMenuAction(
+                                    id = "quick_upload",
+                                    label = s.upload.quickUploadLabel,
+                                    icon = Icons.Filled.Image,
+                                    onClick = {
+                                        toolMenuOpen = false
+                                        uploadDir = "/tmp"
+                                        filePicker()
+                                    },
+                                ),
+                                CanvasMenuAction(
+                                    id = "port_forward",
+                                    label = "Port Forward",
+                                    icon = Icons.Filled.Link,
+                                    onClick = {
+                                        toolMenuOpen = false
+                                        portForwardDialogOpen = true
+                                    },
+                                ),
                                 CanvasMenuAction(
                                     id = "git",
                                     label = s.git.menuLabel,
@@ -1486,6 +1833,9 @@ private fun TerminalTabBar(
     onClose: (SessionTab) -> Unit,
     onSftp: () -> Unit,
     theme: TerminalTheme,
+    canSplit: Boolean = false,
+    splitEnabled: Boolean = false,
+    onToggleSplit: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var addOpen by remember { mutableStateOf(false) }
@@ -1599,6 +1949,15 @@ private fun TerminalTabBar(
                             onPositioned = { x, w -> chipLayout[tab.id] = x to w },
                         )
                     }
+                }
+            }
+            if (canSplit) {
+                IconButton(onClick = onToggleSplit) {
+                    Icon(
+                        Icons.Filled.Monitor,
+                        contentDescription = null,
+                        tint = if (splitEnabled) MaterialTheme.colorScheme.primary else barForeground.copy(alpha = 0.7f),
+                    )
                 }
             }
             Box {

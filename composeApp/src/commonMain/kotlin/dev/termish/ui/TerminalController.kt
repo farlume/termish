@@ -329,6 +329,32 @@ class TerminalController(
             // OSC 52 远端写剪贴板受设置开关控制（远端可静默覆盖剪贴板，默认开）
             if (repository.loadSettings().osc52Clipboard) onRemoteClipboard?.invoke(text)
         }
+        var lastNotifyAtMs = 0L
+        emulator.onNotification = { notifyTitle, notifyBody ->
+            val now = nowMs()
+            if (now - lastNotifyAtMs >= 3_000L) {
+                lastNotifyAtMs = now
+                dev.termish.notify.NotificationCenter.post(
+                    event = dev.termish.notify.NotificationEvent.AGENT_TASK,
+                    title = notifyTitle.ifBlank { host.name },
+                    body = notifyBody,
+                    id = "term-notify:${host.id}".hashCode(),
+                )
+            }
+        }
+        var lastBellAtMs = 0L
+        emulator.onBell = {
+            val now = nowMs()
+            if (now - lastBellAtMs >= 10_000L) {
+                lastBellAtMs = now
+                dev.termish.notify.NotificationCenter.post(
+                    event = dev.termish.notify.NotificationEvent.AGENT_TASK,
+                    title = host.name,
+                    body = title.ifBlank { "Terminal Bell" },
+                    id = "term-bell:${host.id}".hashCode(),
+                )
+            }
+        }
         // 输出消费循环：只在主线程动 buffer。批量抽干同帧到达的输出再统一重绘；
         // 持续洪泛时 receiveCatching 不挂起，必须显式 yield 让 Compose 有机会绘制。
         scope.launch(Dispatchers.Main) {
@@ -567,7 +593,46 @@ class TerminalController(
     /** 平台明确无法保留 socket（iOS 挂起）时主动重建，并显示真实恢复语义。 */
     internal fun forceReconnect(cause: SessionReconnectCause) = connector.forceReconnect(cause)
 
+    /** 活跃的本地端口转发列表（关闭会话时自动清理）。 */
+    val portForwards = androidx.compose.runtime.mutableStateListOf<ActivePortForward>()
+
+    /** 启动一条 SSH Local Port Forwarding（127.0.0.1:localPort -> remoteHost:remotePort）。 */
+    fun startPortForward(
+        remotePort: Int,
+        remoteHost: String = "127.0.0.1",
+        localPort: Int = 0,
+    ): ActivePortForward? {
+        val s = session ?: return null
+        portForwards
+            .firstOrNull { it.remoteHost == remoteHost && it.remotePort == remotePort }
+            ?.let { return it }
+        val handle =
+            runCatching {
+                dev.termish.ssh.startLocalPortForward(localPort) {
+                    s.openDirectTcpip(remoteHost, remotePort)
+                }
+            }.getOrNull() ?: return null
+        val entry = ActivePortForward(handle.localPort, remoteHost, remotePort, handle)
+        portForwards.add(entry)
+        return entry
+    }
+
+    fun stopPortForward(localPort: Int) {
+        val idx = portForwards.indexOfFirst { it.localPort == localPort }
+        if (idx >= 0) {
+            val removed = portForwards.removeAt(idx)
+            runCatching { removed.handle.close() }
+        }
+    }
+
+    fun closeAllPortForwards() {
+        val all = portForwards.toList()
+        portForwards.clear()
+        all.forEach { runCatching { it.handle.close() } }
+    }
+
     fun close() {
+        closeAllPortForwards()
         // 先使所有在途建连失效；它们即使在底层阻塞调用返回，
         // 也只会释放自己的资源，不会复活会话。
         connectionGeneration++
@@ -633,3 +698,11 @@ class TerminalController(
      */
     fun onNetworkChanged(kind: NetworkChangeKind) = connector.onNetworkChanged(kind)
 }
+
+/** 活跃的 SSH 本地端口转发条目。 */
+data class ActivePortForward(
+    val localPort: Int,
+    val remoteHost: String,
+    val remotePort: Int,
+    internal val handle: dev.termish.ssh.LocalPortForwardHandle,
+)

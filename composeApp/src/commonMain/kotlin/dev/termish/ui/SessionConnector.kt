@@ -143,6 +143,77 @@ internal class SessionConnector(
         )
     }
 
+    private fun createSessionWithJump(callbacks: dev.termish.ssh.SshCallbacks): SshSession {
+        val jumpId = c.host.jumpHostId?.takeIf { it.isNotBlank() && it != c.host.id }
+        val jumpHost =
+            jumpId?.let { c.repository.getHost(it) }
+                ?: return c.sessionFactory(newConnection(), callbacks)
+
+        val settings = c.repository.loadSettings()
+        val jumpPassword =
+            dev.termish.data.SecretStore.get(
+                dev.termish.data.SECRET_SERVICE,
+                dev.termish.data.secretAccountFor(jumpHost.id, "password"),
+            )
+        val jumpKey =
+            dev.termish.data.SecretStore.get(
+                dev.termish.data.SECRET_SERVICE,
+                dev.termish.data.secretAccountFor(jumpHost.id, "privateKey"),
+            )
+        val jumpConn =
+            SshConnection(
+                host = jumpHost.hostname,
+                port = jumpHost.port,
+                username = jumpHost.username,
+                password = jumpPassword,
+                privateKeyPem = jumpKey,
+                keepAliveSeconds = settings.keepaliveSeconds,
+                terminalType = settings.terminalType,
+                connectTimeoutMillis = if (c.reconnectAttempts > 0) 5_000 else 15_000,
+            )
+        val jumpCallbacks =
+            object : dev.termish.ssh.SshCallbacks {
+                override suspend fun onOutput(data: ByteArray) {}
+
+                override suspend fun onStderr(data: ByteArray) {}
+
+                override fun onExitStatus(status: Int) {}
+
+                override fun onClosed(reason: String?) {}
+
+                override suspend fun onPrompt(prompt: dev.termish.ssh.AuthPrompt): List<String>? = callbacks.onPrompt(prompt)
+
+                override fun verifyHostKey(hostKey: dev.termish.ssh.HostKeyInfo): Boolean {
+                    val known = jumpHost.knownHostFingerprint
+                    if (known != null && known == hostKey.fingerprintSha256) return true
+                    if (known == null && !settings.verifyHostKeyOnFirstUse) return true
+                    return callbacks.verifyHostKey(hostKey)
+                }
+            }
+        val jumpSession = c.sessionFactory(jumpConn, jumpCallbacks)
+        val forward =
+            try {
+                jumpSession.connectAuthOnly()
+                    ?: throw dev.termish.ssh.SshException("ProxyJump auth-only session unavailable")
+                dev.termish.ssh.startLocalPortForward(0) {
+                    jumpSession.openDirectTcpip(c.host.hostname, c.host.port)
+                }
+            } catch (e: Exception) {
+                runCatching { jumpSession.close() }
+                throw e
+            }
+        val tunneledConn = newConnection().copy(host = "127.0.0.1", port = forward.localPort)
+        val target =
+            try {
+                c.sessionFactory(tunneledConn, callbacks)
+            } catch (e: Exception) {
+                runCatching { forward.close() }
+                runCatching { jumpSession.close() }
+                throw e
+            }
+        return dev.termish.ssh.ProxyJumpSession(target, forward, jumpSession)
+    }
+
     private fun isCurrentGeneration(generation: Int): Boolean = c.connectionGeneration == generation && c.status != ConnStatus.CLOSED
 
     private fun isCurrentSession(
@@ -186,7 +257,7 @@ internal class SessionConnector(
                     }
                     ConnectionMode.SSH -> {}
                 }
-                val s = c.sessionFactory(newConnection(), c.callbacks(trace, generation))
+                val s = createSessionWithJump(c.callbacks(trace, generation))
                 if (!isCurrentGeneration(generation)) {
                     closeStaleSession(s)
                     return@launch
@@ -295,7 +366,7 @@ internal class SessionConnector(
         try {
             if (!isCurrentGeneration(generation)) return
             // 1. SSH 连接 + shell（引导通道；降级时变显示通道，Mosh 成功时关闭）
-            val s = existingSession ?: c.sessionFactory(newConnection(), c.callbacks(generation = generation))
+            val s = existingSession ?: createSessionWithJump(c.callbacks(generation = generation))
             if (existingSession == null) {
                 if (!isCurrentGeneration(generation)) {
                     closeStaleSession(s)

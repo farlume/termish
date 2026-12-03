@@ -12,6 +12,10 @@ class TerminalEmulator(
     var onTitleChange: (String) -> Unit = {},
     /** OSC 52：远端程序请求写系统剪贴板。 */
     var onClipboardWrite: (String) -> Unit = {},
+    /** BEL（0x07）响铃事件。 */
+    var onBell: () -> Unit = {},
+    /** OSC 9 / OSC 777：远端程序请求发送桌面通知（title 可为空）。 */
+    var onNotification: (title: String, body: String) -> Unit = { _, _ -> },
     /** 终端需要向远端回写数据（如 DSR 应答）时调用。 */
     var onResponse: (ByteArray) -> Unit = {},
 ) {
@@ -25,6 +29,8 @@ class TerminalEmulator(
         OSC_ESC,
         DCS,
         DCS_ESC,
+        APC,
+        APC_ESC,
         ESC_INTERMEDIATE,
     }
 
@@ -33,6 +39,9 @@ class TerminalEmulator(
     private val intermediates = StringBuilder()
     private val oscBuf = StringBuilder()
     private val dcsBuf = StringBuilder()
+    private val apcBuf = StringBuilder()
+    private val kittyChunkPayload = StringBuilder()
+    private var kittyChunkParams: Map<String, String>? = null
     private var oscTermByBel = false
 
     // UTF-8 增量解码
@@ -126,12 +135,15 @@ class TerminalEmulator(
             State.OSC_ESC -> oscEsc(cp)
             State.DCS -> dcs(cp)
             State.DCS_ESC -> dcsEsc(cp)
+            State.APC -> apc(cp)
+            State.APC_ESC -> apcEsc(cp)
         }
     }
 
     private fun ground(cp: Int) {
         when (cp) {
-            0x00, 0x07 -> {} // NUL / BEL
+            0x00 -> {} // NUL
+            0x07 -> onBell() // BEL
             0x08 -> buffer.backspace()
             0x09 -> buffer.tab()
             0x0A, 0x0B, 0x0C -> buffer.lineFeed()
@@ -168,6 +180,10 @@ class TerminalEmulator(
             'P'.code -> {
                 state = State.DCS
                 dcsBuf.clear()
+            }
+            '_'.code -> {
+                state = State.APC
+                apcBuf.clear()
             }
             '7'.code -> buffer.saveCursor().also { state = State.GROUND }
             '8'.code -> buffer.restoreCursor().also { state = State.GROUND }
@@ -270,7 +286,7 @@ class TerminalEmulator(
                 state = State.GROUND
             }
             cp == 0x1B -> state = State.OSC_ESC
-            else -> oscBuf.append(codePointToString(cp))
+            else -> if (oscBuf.length < MAX_IMAGE_BASE64_CHARS) oscBuf.append(codePointToString(cp))
         }
     }
 
@@ -297,6 +313,22 @@ class TerminalEmulator(
             state = State.GROUND
         } else {
             state = State.DCS
+        }
+    }
+
+    private fun apc(cp: Int) {
+        when {
+            cp == 0x1B -> state = State.APC_ESC
+            else -> if (apcBuf.length < MAX_IMAGE_BASE64_CHARS) apcBuf.append(codePointToString(cp))
+        }
+    }
+
+    private fun apcEsc(cp: Int) {
+        if (cp == '\\'.code) {
+            finishApc()
+            state = State.GROUND
+        } else {
+            state = State.APC
         }
     }
 
@@ -366,8 +398,14 @@ class TerminalEmulator(
         when (mode) {
             0 -> buffer.eraseToEndOfScreen()
             1 -> buffer.eraseFromStartOfScreen()
-            2 -> buffer.eraseScreen()
-            3 -> buffer.eraseScreenAndScrollback()
+            2 -> {
+                buffer.eraseScreen()
+                buffer.images.clear()
+            }
+            3 -> {
+                buffer.eraseScreenAndScrollback()
+                buffer.images.clear()
+            }
         }
     }
 
@@ -546,6 +584,9 @@ class TerminalEmulator(
         buffer.cursorStyle = 0
         buffer.cursorColor = DEFAULT_CURSOR
         buffer.currentLink = null
+        buffer.images.clear()
+        kittyChunkParams = null
+        kittyChunkPayload.clear()
         buffer.setScrollRegion(0, buffer.rows - 1)
         buffer.resetTabStops()
         buffer.lastPrintedCodePoint = 0
@@ -647,8 +688,171 @@ class TerminalEmulator(
             12 -> handleOsc12(pt)
             52 -> handleOsc52(pt)
             8 -> handleOsc8(pt)
+            9 -> handleOsc9(pt)
+            777 -> handleOsc777(pt)
+            1337 -> handleOsc1337(pt)
             else -> {} // 忽略其它 OSC
         }
+    }
+
+    /**
+     * OSC 1337 ; File=[args]:<base64> —— iTerm2 内联图片协议。
+     * 仅在 inline=1 时渲染；支持 width/height（单元格数或自动默认）。
+     */
+    private fun handleOsc1337(pt: String) {
+        if (!pt.startsWith("File=")) return
+        val colon = pt.indexOf(':')
+        if (colon < 0) return
+        val argsStr = pt.substring("File=".length, colon)
+        val payload = pt.substring(colon + 1)
+        val args = HashMap<String, String>()
+        for (part in argsStr.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                args[part.substring(0, eq).trim()] = part.substring(eq + 1).trim()
+            }
+        }
+        if (args["inline"] != "1") return
+        val bytes = dev.termish.util.base64Decode(payload)
+        if (bytes.isEmpty()) return
+
+        val cols = parseItermDim(args["width"], buffer.cols).coerceIn(1, buffer.cols)
+        val rows = parseItermDim(args["height"], 10).coerceIn(1, buffer.rows)
+        val imageId = buffer.images.storeImage(bytes) ?: return
+        val startRow = buffer.absCursorRow()
+        val startCol = buffer.cursorCol
+        buffer.images.addPlacement(imageId, startRow, startCol, cols, rows)
+        repeat(rows) { buffer.newline() }
+    }
+
+    private fun parseItermDim(
+        raw: String?,
+        fallback: Int,
+    ): Int {
+        if (raw.isNullOrBlank() || raw == "auto") return fallback
+        if (raw.endsWith("px") || raw.endsWith("%")) return fallback
+        return raw.toIntOrNull() ?: fallback
+    }
+
+    /**
+     * APC G <k=v,...>;<base64> ST —— Kitty Graphics Protocol 核心子集。
+     * 支持直接传输（t=d）、PNG（f=100）、分块（m=1/0）、显示/放置/删除（a=T/t/p/d）。
+     */
+    private fun finishApc() {
+        val content = apcBuf.toString()
+        apcBuf.clear()
+        if (!content.startsWith("G")) return
+
+        val semi = content.indexOf(';')
+        val header = if (semi >= 0) content.substring(1, semi) else content.substring(1)
+        val payload = if (semi >= 0) content.substring(semi + 1) else ""
+
+        val map = HashMap<String, String>()
+        if (header.isNotEmpty()) {
+            for (part in header.split(',')) {
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    map[part.substring(0, eq)] = part.substring(eq + 1)
+                }
+            }
+        }
+
+        val more = map["m"] == "1"
+        val effectiveParams: Map<String, String>
+        val effectivePayload: String
+        if (kittyChunkParams != null) {
+            if (kittyChunkPayload.length + payload.length <= MAX_IMAGE_BASE64_CHARS) {
+                kittyChunkPayload.append(payload)
+            }
+            if (more) return
+            effectiveParams = kittyChunkParams!!
+            effectivePayload = kittyChunkPayload.toString()
+            kittyChunkParams = null
+            kittyChunkPayload.clear()
+        } else if (more) {
+            kittyChunkParams = map
+            kittyChunkPayload.clear()
+            if (payload.length <= MAX_IMAGE_BASE64_CHARS) {
+                kittyChunkPayload.append(payload)
+            }
+            return
+        } else {
+            effectiveParams = map
+            effectivePayload = payload
+        }
+
+        val action = effectiveParams["a"] ?: "t"
+        val quiet = effectiveParams["q"]?.toIntOrNull() ?: 0
+        val kittyId = effectiveParams["i"]?.toIntOrNull()
+
+        when (action) {
+            "d" -> {
+                val delTarget = effectiveParams["d"] ?: "a"
+                when (delTarget.lowercase()) {
+                    "a" -> buffer.images.clear()
+                    "i" -> if (kittyId != null) buffer.images.deleteByKittyId(kittyId)
+                }
+            }
+            "p" -> {
+                if (kittyId != null) {
+                    val cols = effectiveParams["c"]?.toIntOrNull()?.coerceIn(1, buffer.cols) ?: (buffer.cols / 2).coerceAtLeast(1)
+                    val rows = effectiveParams["r"]?.toIntOrNull()?.coerceIn(1, buffer.rows) ?: 8.coerceAtMost(buffer.rows)
+                    val ok = buffer.images.placeByKittyId(kittyId, buffer.absCursorRow(), buffer.cursorCol, cols, rows)
+                    if (ok && effectiveParams["C"] != "1") {
+                        repeat(rows) { buffer.newline() }
+                    }
+                    sendKittyResponse(kittyId, quiet, ok)
+                }
+            }
+            "t", "T" -> {
+                val transmission = effectiveParams["t"] ?: "d"
+                val format = effectiveParams["f"]?.toIntOrNull() ?: 32
+                if (transmission != "d") {
+                    sendKittyResponse(kittyId, quiet, ok = false)
+                    return
+                }
+                val rawBytes = dev.termish.util.base64Decode(effectivePayload)
+                val bytes =
+                    when (format) {
+                        100 -> rawBytes
+                        24, 32 -> {
+                            val w = effectiveParams["s"]?.toIntOrNull() ?: 0
+                            val h = effectiveParams["v"]?.toIntOrNull() ?: 0
+                            RawPngEncoder.encode(rawBytes, w, h, hasAlpha = format == 32)
+                        }
+                        else -> null
+                    }
+                if (bytes == null) {
+                    sendKittyResponse(kittyId, quiet, ok = false)
+                    return
+                }
+                val imageId = buffer.images.storeImage(bytes, kittyId = kittyId)
+                if (imageId == null) {
+                    sendKittyResponse(kittyId, quiet, ok = false)
+                    return
+                }
+                if (action == "T") {
+                    val cols = effectiveParams["c"]?.toIntOrNull()?.coerceIn(1, buffer.cols) ?: (buffer.cols / 2).coerceAtLeast(1)
+                    val rows = effectiveParams["r"]?.toIntOrNull()?.coerceIn(1, buffer.rows) ?: 8.coerceAtMost(buffer.rows)
+                    buffer.images.addPlacement(imageId, buffer.absCursorRow(), buffer.cursorCol, cols, rows)
+                    if (effectiveParams["C"] != "1") {
+                        repeat(rows) { buffer.newline() }
+                    }
+                }
+                sendKittyResponse(kittyId, quiet, ok = true)
+            }
+        }
+    }
+
+    private fun sendKittyResponse(
+        kittyId: Int?,
+        quiet: Int,
+        ok: Boolean,
+    ) {
+        if (quiet >= 2 || (quiet == 1 && ok)) return
+        val idPart = if (kittyId != null) "i=$kittyId" else ""
+        val status = if (ok) "OK" else "EINVAL:unsupported"
+        onResponse("\u001b_G$idPart;$status\u001b\\".encodeToByteArray())
     }
 
     /** OSC 8 ; params ; URI —— 超链接开始/结束（URI 为空时结束）。 */
@@ -656,6 +860,27 @@ class TerminalEmulator(
         val semi = pt.indexOf(';')
         val uri = if (semi >= 0) pt.substring(semi + 1) else pt
         buffer.currentLink = uri.ifEmpty { null }
+    }
+
+    /** OSC 9 ; message —— iTerm2 / ConEmu 桌面通知（忽略 ConEmu 进度条 9;4;...）。 */
+    private fun handleOsc9(pt: String) {
+        if (pt.startsWith("4;")) return
+        val body = pt.trim()
+        if (body.isNotEmpty()) {
+            onNotification("", body)
+        }
+    }
+
+    /** OSC 777 ; notify ; title ; body —— rxvt-unicode / foot 桌面通知。 */
+    private fun handleOsc777(pt: String) {
+        if (!pt.startsWith("notify;")) return
+        val rest = pt.substring("notify;".length)
+        val semi = rest.indexOf(';')
+        val title = if (semi >= 0) rest.substring(0, semi).trim() else ""
+        val body = (if (semi >= 0) rest.substring(semi + 1) else rest).trim()
+        if (title.isNotEmpty() || body.isNotEmpty()) {
+            onNotification(title, body.ifEmpty { title })
+        }
     }
 
     /** OSC 12：查询/设置光标颜色。仅支持 #RRGGBB 与查询。 */
@@ -786,5 +1011,9 @@ class TerminalEmulator(
         fullReset()
         buffer.eraseScreen()
         buffer.moveTo(0, 0) // eraseScreen 按 xterm 语义不再移动光标，reset 显式归位
+    }
+
+    companion object {
+        private const val MAX_IMAGE_BASE64_CHARS = 12 * 1024 * 1024
     }
 }

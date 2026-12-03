@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,9 +42,14 @@ import dev.termish.term.DEFAULT_FG
 import dev.termish.term.TerminalBuffer
 import dev.termish.term.TerminalCell
 import dev.termish.term.TerminalLine
+import dev.termish.term.TerminalLinkDetector
 import dev.termish.term.TerminalPalette
+import dev.termish.term.TerminalSearch
+import dev.termish.term.TerminalSearchMatch
+import dev.termish.term.TerminalTapTarget
 import dev.termish.ui.theme.TerminalTheme
 import dev.termish.util.cjkFontFamily
+import dev.termish.util.decodeImage
 import dev.termish.util.monospaceFontFamily
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -204,11 +211,30 @@ fun TerminalView(
      */
     sizeStable: Boolean = true,
     onCopy: (String) -> Unit,
+    /** 点击终端中的远端文件路径时回调。 */
+    onOpenPath: (String) -> Unit = {},
+    /** 点击终端内联图片时回调（传入原始图片字节，用于全屏放大/保存）。 */
+    onOpenImage: (ByteArray) -> Unit = {},
+    /** 终端搜索命中项列表与当前高亮索引。 */
+    searchMatches: List<TerminalSearchMatch> = emptyList(),
+    activeSearchMatchIndex: Int = -1,
+    /** 搜索跳转目标绝对行号与触发序号。 */
+    searchScrollRow: Int? = null,
+    searchScrollSeq: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
 
     var scrollOffset by remember { mutableStateOf(0) }
+    val decodedImages = remember(controller) { mutableMapOf<Long, ImageBitmap?>() }
+    val currentOnOpenPath by rememberUpdatedState(onOpenPath)
+    val currentOnOpenImage by rememberUpdatedState(onOpenImage)
+    LaunchedEffect(searchScrollSeq) {
+        val targetRow = searchScrollRow
+        if (searchScrollSeq > 0 && targetRow != null) {
+            scrollOffset = TerminalSearch.scrollOffsetForRow(controller.buffer, targetRow)
+        }
+    }
     // 滚动小数累加器（按行换算）
     var scrollAccum by remember { mutableFloatStateOf(0f) }
     // 首次量到有效画布尺寸后置位（用真实行列建连）
@@ -607,10 +633,43 @@ fun TerminalView(
                         val absRow = startAbsNow + row
                         var opened = false
                         if (absRow in 0 until buffer.totalLines()) {
-                            val link = buffer.absLine(absRow).cells[col].link
-                            if (link != null && isSafeLinkScheme(link)) {
-                                uriHandler.openUri(link)
+                            val imgPlacement = buffer.images.findPlacementAt(absRow, col)
+                            val imgBytes = imgPlacement?.let { buffer.images.getImage(it.imageId)?.bytes }
+                            if (imgBytes != null) {
+                                currentOnOpenImage(imgBytes)
                                 opened = true
+                            }
+                        }
+                        if (!opened && absRow in 0 until buffer.totalLines()) {
+                            when (val target = TerminalLinkDetector.detectAt(buffer.absLine(absRow), col)) {
+                                is TerminalTapTarget.Url ->
+                                    if (isSafeLinkScheme(target.url)) {
+                                        val localhostMatch =
+                                            Regex("^(https?://)(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0):(\\d+)(.*)$", RegexOption.IGNORE_CASE)
+                                                .matchEntire(target.url)
+                                        val finalUrl =
+                                            if (localhostMatch != null) {
+                                                val remotePort = localhostMatch.groupValues[2].toIntOrNull()
+                                                val fwd =
+                                                    remotePort?.takeIf { it in 1..65535 }?.let {
+                                                        controller.startPortForward(it)
+                                                    }
+                                                if (fwd != null) {
+                                                    "${localhostMatch.groupValues[1]}127.0.0.1:${fwd.localPort}${localhostMatch.groupValues[3]}"
+                                                } else {
+                                                    target.url
+                                                }
+                                            } else {
+                                                target.url
+                                            }
+                                        uriHandler.openUri(finalUrl)
+                                        opened = true
+                                    }
+                                is TerminalTapTarget.FilePath -> {
+                                    currentOnOpenPath(target.path)
+                                    opened = true
+                                }
+                                null -> Unit
                             }
                         }
                         // 点空白处收起选区
@@ -843,6 +902,54 @@ fun TerminalView(
                 } else {
                     i++
                 }
+            }
+        }
+
+        // 搜索命中高亮
+        if (searchMatches.isNotEmpty()) {
+            val endAbs = startAbs + buffer.rows
+            searchMatches.forEachIndexed { idx, match ->
+                if (match.absRow in startAbs until endAbs) {
+                    val r = match.absRow - startAbs
+                    val highlightColor =
+                        if (idx == activeSearchMatchIndex) {
+                            Color(0xBBFF9800)
+                        } else {
+                            Color(0x55FFEB3B)
+                        }
+                    drawRect(
+                        color = highlightColor,
+                        topLeft = Offset(match.startCol * cellW, r * cellH),
+                        size = Size((match.endCol - match.startCol + 1) * cellW, cellH),
+                    )
+                }
+            }
+        }
+
+        // 内联图片（iTerm2 OSC 1337 / Kitty Graphics APC）
+        val visibleImages = buffer.images.placementsInViewport(startAbs, startAbs + buffer.rows)
+        if (visibleImages.isNotEmpty()) {
+            val iter = decodedImages.keys.iterator()
+            while (iter.hasNext()) {
+                if (buffer.images.getImage(iter.next()) == null) iter.remove()
+            }
+            for (p in visibleImages) {
+                val bmp =
+                    decodedImages.getOrPut(p.imageId) {
+                        buffer.images.getImage(p.imageId)?.let { data -> decodeImage(data.bytes) }
+                    } ?: continue
+                val boxW = (p.cols * cellW).coerceAtLeast(1f)
+                val boxH = (p.rows * cellH).coerceAtLeast(1f)
+                val scale = minOf(boxW / bmp.width.coerceAtLeast(1), boxH / bmp.height.coerceAtLeast(1))
+                val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
+                val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
+                val dstX = (p.col * cellW).toInt()
+                val dstY = ((p.absRow - startAbs) * cellH).toInt()
+                drawImage(
+                    image = bmp,
+                    dstOffset = IntOffset(dstX, dstY),
+                    dstSize = IntSize(drawW, drawH),
+                )
             }
         }
 

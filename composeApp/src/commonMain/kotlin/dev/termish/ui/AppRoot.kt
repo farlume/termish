@@ -52,7 +52,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.termish.data.ASR_API_KEY_ACCOUNT
-import dev.termish.data.AgentProviderType
 import dev.termish.data.AppSettings
 import dev.termish.data.AsrProvider
 import dev.termish.data.AsrProviderType
@@ -204,34 +203,6 @@ data class ScreenSessionEntry(
 
 @Composable
 fun AppRoot(repository: HostRepository) {
-    // 旧版 Agent 供应商迁移：type=DEEPSEEK（单一 DeepSeek）→ OPENAI 类型 +
-    // anthropic 兼容端点（claude 可用 /anthropic，opencode/pi 走 openai 兼容），
-    // 参考 tuiniverse 的 Provider 模型。旧 id/名称/baseUrl 保持不变。
-    fun migrateLegacyProviders(s: AppSettings): AppSettings {
-        val providers = s.agentProviders
-        val needsMigration =
-            providers.any { provider ->
-                provider.type == AgentProviderType.DEEPSEEK ||
-                    provider.piProvider.isBlank() &&
-                    provider.baseUrl.contains("api.deepseek.com")
-            }
-        if (!needsMigration) return s
-        val migrated =
-            providers.map { p ->
-                val isDeepSeek = p.type == AgentProviderType.DEEPSEEK || p.baseUrl.contains("api.deepseek.com")
-                if (!isDeepSeek) {
-                    p
-                } else {
-                    p.copy(
-                        type = AgentProviderType.OPENAI,
-                        anthropicBaseUrl = p.anthropicBaseUrl.ifBlank { "${p.baseUrl.trimEnd('/')}/anthropic" },
-                        piProvider = p.piProvider.ifBlank { "deepseek" },
-                    )
-                }
-            }
-        return s.copy(agentProviders = migrated)
-    }
-
     // 语音识别服务旧配置（单实例 asrResourceId）迁移到 provider 列表：
     // 首次启动把旧资源 ID + 旧密钥搬进列表，避免用户重配
     fun migrateLegacyAsr(s: AppSettings): AppSettings {
@@ -252,7 +223,7 @@ fun AppRoot(repository: HostRepository) {
 
     remember(repository) {
         val stored = repository.loadSettings()
-        val migrated = migrateLegacyProviders(migrateLegacyAsr(stored))
+        val migrated = migrateLegacyAsr(stored)
         if (migrated != stored) repository.saveSettings(migrated)
     }
     val settings by repository.appSettings.collectAsState()
@@ -1142,6 +1113,10 @@ fun AppRoot(repository: HostRepository) {
                                                             secretAccountFor(host.id, "privateKey"),
                                                         )
                                                         repository.deleteHost(host.id)
+                                                        refreshHosts()
+                                                    },
+                                                    onImportHosts = { imported ->
+                                                        imported.forEach { repository.upsertHost(it) }
                                                         refreshHosts()
                                                     },
                                                 )

@@ -277,6 +277,8 @@ data class AppStrings(
     // 终端页
     val terminalCancel: String,
     val terminalCopied: String,
+    val terminalSearch: String,
+    val terminalSearchHint: String,
     val terminalPasted: String,
     val terminalReconnectingN: (Int) -> String,
     val terminalRestoringAfterBackgroundN: (Int) -> String,
@@ -521,6 +523,8 @@ data class ScreenStrings(
 data class UploadStrings(
     /** 功能菜单入口标签。 */
     val menuLabel: String,
+    /** 快传到 /tmp 并直接输入远端路径。 */
+    val quickUploadLabel: String,
     /** 文件管理菜单入口（打开 SFTP 文件管理视图）。 */
     val fileManagerLabel: String,
     /** 目标目录对话框标题。 */
@@ -998,6 +1002,7 @@ private val EnStrings =
         upload =
             UploadStrings(
                 menuLabel = "Upload file",
+                quickUploadLabel = "Quick upload (/tmp)",
                 fileManagerLabel = "File manager",
                 dirTitle = "Upload to",
                 dirCurrent = "Current directory",
@@ -1030,6 +1035,8 @@ private val EnStrings =
             ),
         terminalCancel = "Cancel",
         terminalCopied = "Copied",
+        terminalSearch = "Search",
+        terminalSearchHint = "Search terminal...",
         terminalPasted = "Pasted",
         terminalReconnectingN = { "Connection lost, reconnecting (attempt $it)…" },
         terminalRestoringAfterBackgroundN = { "Background connection expired, restoring (attempt $it)…" },
@@ -1445,6 +1452,7 @@ private val ZhStrings =
         upload =
             UploadStrings(
                 menuLabel = "上传文件",
+                quickUploadLabel = "快传到 /tmp",
                 fileManagerLabel = "文件管理",
                 dirTitle = "上传到",
                 dirCurrent = "当前目录",
@@ -1477,6 +1485,8 @@ private val ZhStrings =
             ),
         terminalCancel = "取消",
         terminalCopied = "已复制",
+        terminalSearch = "搜索内容",
+        terminalSearchHint = "搜索终端内容...",
         terminalPasted = "已粘贴",
         terminalReconnectingN = { "连接中断，正在重连（第 $it 次）…" },
         terminalRestoringAfterBackgroundN = { "后台连接已失效，正在恢复（第 $it 次）…" },

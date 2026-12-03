@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [1.8.16] - 2026-12-04
+
+### 新增
+
+- **终端内容搜索**：支持全量 scrollback 与当前屏关键词搜索、大小写忽略、高亮着色与上/下一个跳转定位
+- **终端内联图片显示**：支持 iTerm2 `OSC 1337` 与 Kitty Graphics `APC G`（PNG 与 RGB/RGBA 原始像素），点击可全屏缩放与保存到本地，内置有界缓存防 OOM
+- **超链接与远端路径直达**：点击终端中的 OSC 8 链接、普通 URL 打开浏览器；点击远端文件路径直达同主机 SFTP；工具菜单新增「快传到 `/tmp`」一键选文件上传并输入路径
+- **终端任务完成通知**：支持解析 `OSC 9`、`OSC 777` 与 `BEL` 在后台触发本地系统通知
+- **大屏 / 横屏分屏**：宽度 ≥ 720dp 且存在多个标签时支持左右双栏并排显示
+- **SSH 端口转发 & ProxyJump & `~/.ssh/config` 导入**：支持跨平台 SSH Local Port Forwarding（工具菜单管理与点击 `localhost:<port>` 自动转发打开）、主机跳板机配置及批量粘贴 `~/.ssh/config` 导入
+
+### 清理
+
+- 移除 `AppSettings` 与 `HostRepository` 中已废弃的原生 Agent 供应商配置与旧版迁移逻辑
+
 ## [1.8.15] - 2026-12-04
 
 ### 移除
@@ -758,7 +773,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.15...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.16...HEAD
+[1.8.16]: https://github.com/farlume/termish/compare/v1.8.15...v1.8.16
 [1.8.15]: https://github.com/farlume/termish/compare/v1.8.14...v1.8.15
 [1.8.14]: https://github.com/farlume/termish/compare/v1.8.13...v1.8.14
 [1.8.13]: https://github.com/farlume/termish/compare/v1.8.12...v1.8.13
