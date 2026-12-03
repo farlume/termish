@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.15] - 2026-12-04
+
+### 移除
+
+- **原生 Agent 聊天与 Agent Bridge**：移除客户端原生 Agent 对话页面、主机菜单入口、终端选中内容发往 Agent 入口、SFTP 文件发往 Agent 入口，以及内置 `agentBridge` Rust 服务和预编译二进制，聚焦 `Termish → Herdr → 终端` 主工作流
+
 ## [1.8.14] - 2026-10-19
 
 ### 新增
@@ -752,7 +758,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.14...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.15...HEAD
+[1.8.15]: https://github.com/farlume/termish/compare/v1.8.14...v1.8.15
 [1.8.14]: https://github.com/farlume/termish/compare/v1.8.13...v1.8.14
 [1.8.13]: https://github.com/farlume/termish/compare/v1.8.12...v1.8.13
 [1.8.12]: https://github.com/farlume/termish/compare/v1.8.11...v1.8.12

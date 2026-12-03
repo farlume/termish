@@ -40,7 +40,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +51,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import dev.termish.agent.AgentBridgeController
 import dev.termish.data.ASR_API_KEY_ACCOUNT
 import dev.termish.data.AgentProviderType
 import dev.termish.data.AppSettings
@@ -68,7 +66,6 @@ import dev.termish.data.newId
 import dev.termish.data.resolveCredentials
 import dev.termish.data.secretAccountFor
 import dev.termish.notify.NotificationCenter
-import dev.termish.notify.NotificationEvent
 import dev.termish.notify.NotificationPermissionState
 import dev.termish.notify.rememberNotificationPermissionController
 import dev.termish.screen.MAX_SCREEN_RECONNECT_ATTEMPTS
@@ -105,8 +102,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 
 private enum class HomeTab { HOSTS, CONNECTIONS, SETTINGS }
-
-private const val AGENT_IDLE_TIMEOUT_MS = 60_000L
 
 private fun ScreenStrings.toSessionMessages(): ScreenSessionMessages =
     ScreenSessionMessages(
@@ -180,11 +175,6 @@ private sealed interface Screen {
 
     data class Edit(
         val hostId: String?,
-    ) : Screen
-
-    data class Agents(
-        val hostId: String,
-        val context: AgentLaunchContext? = null,
     ) : Screen
 
     /** 直接持有 controller 引用：会话由 SessionManager 管理，跨页面存活。 */
@@ -319,103 +309,7 @@ fun AppRoot(repository: HostRepository) {
     var sftpPickerVisible by remember { mutableStateOf(false) }
     var sftpAuth by remember { mutableStateOf<AuthPromptRequest?>(null) }
     var sftpHostKey by remember { mutableStateOf<HostKeyRequest?>(null) }
-
-    /** Agent 控制连接跨页面保留；弹窗也必须由 AppRoot 持有，不能捕获已销毁页面状态。 */
-    var agentAuth by remember { mutableStateOf<Pair<String, AuthPromptRequest>?>(null) }
-    var agentHostKey by remember { mutableStateOf<Pair<String, HostKeyRequest>?>(null) }
-    val agentControllers = remember { mutableStateMapOf<String, AgentBridgeController>() }
-    val agentControllerPool =
-        remember {
-            IdleResourcePool<String, String, AgentBridgeController>(
-                scope = scope,
-                idleTimeoutMillis = AGENT_IDLE_TIMEOUT_MS,
-                closeResource = { controller ->
-                    if (agentAuth?.first == controller.host.id) {
-                        agentAuth?.second?.deferred?.complete(null)
-                        agentAuth = null
-                    }
-                    if (agentHostKey?.first == controller.host.id) {
-                        agentHostKey?.second?.deferred?.complete(false)
-                        agentHostKey = null
-                    }
-                    if (agentControllers[controller.host.id] === controller) {
-                        agentControllers.remove(controller.host.id)
-                    }
-                    controller.close()
-                    TermLog.i("agent") { "idle connection closed ${controller.host.name}" }
-                },
-                // 页面离开后可以回收空闲控制连接，但远端任务运行中或等待审批时
-                // 必须继续监听事件，否则用户收不到完成/审批通知。
-                canCloseResource = { controller ->
-                    !controller.hasActiveWork
-                },
-            )
-        }
     val snackbarHostState = remember { SnackbarHostState() }
-
-    fun acquireAgentController(host: Host): AgentBridgeController =
-        agentControllerPool.acquire(
-            key = host.id,
-            signature = sessionManager.signatureFor(host),
-        ) {
-            val callbacks =
-                object : SshCallbacks {
-                    override suspend fun onOutput(data: ByteArray) {}
-
-                    override suspend fun onStderr(data: ByteArray) {}
-
-                    override fun onExitStatus(status: Int) {}
-
-                    override fun onClosed(reason: String?) {}
-
-                    override suspend fun onPrompt(prompt: AuthPrompt): List<String>? {
-                        agentAuth?.second?.deferred?.complete(null)
-                        val request = AuthPromptRequest(prompt)
-                        agentAuth = host.id to request
-                        return awaitAuthPromptAnswer(request.deferred).also {
-                            if (agentAuth?.second === request) agentAuth = null
-                        }
-                    }
-
-                    override fun verifyHostKey(hostKey: HostKeyInfo): Boolean {
-                        val known =
-                            repository.getHost(host.id)?.knownHostFingerprint
-                                ?: host.knownHostFingerprint
-                        if (known == hostKey.fingerprintSha256) return true
-                        if (known == null && !repository.loadSettings().verifyHostKeyOnFirstUse) return true
-                        agentHostKey?.second?.deferred?.complete(false)
-                        val request = HostKeyRequest(hostKey, known != null, known)
-                        agentHostKey = host.id to request
-                        val accepted = awaitHostKeyPromptAnswer(request.deferred)
-                        if (agentHostKey?.second === request) agentHostKey = null
-                        if (accepted) repository.touchConnected(host.id, hostKey.fingerprintSha256)
-                        return accepted
-                    }
-                }
-            AgentBridgeController(host, repository, callbacks, scope).also { controller ->
-                controller.onApprovalRequested = { approval ->
-                    val strings = currentStrings.value.nativeAgents
-                    val title = approval.title.ifBlank { strings.approvalRequired }
-                    NotificationCenter.post(
-                        NotificationEvent.AGENT_TASK,
-                        "Termish",
-                        strings.approvalNotification(host.name, title),
-                        id = "agent-approval:${host.id}".hashCode(),
-                    )
-                }
-                controller.onTaskSettled = { session ->
-                    val strings = currentStrings.value.nativeAgents
-                    val title = session?.title?.ifBlank { strings.title } ?: strings.title
-                    NotificationCenter.post(
-                        NotificationEvent.AGENT_TASK,
-                        "Termish",
-                        strings.taskCompletedNotification(host.name, title),
-                        id = "agent-complete:${host.id}".hashCode(),
-                    )
-                }
-                agentControllers[host.id] = controller
-            }
-        }
 
     lateinit var applyScreenStreamConfig: (Host, Int, String, Boolean) -> Unit
 
@@ -997,7 +891,6 @@ fun AppRoot(repository: HostRepository) {
                 }
             }
         onDispose {
-            agentControllerPool.closeAll()
             dispose()
             disposeNetwork()
         }
@@ -1021,15 +914,10 @@ fun AppRoot(repository: HostRepository) {
     }
 
     val terminalTheme = TerminalThemes.ALL.getOrElse(settings.terminalThemeIndex) { TerminalThemes.ALL[0] }
-    val agentSessionItems =
-        agentControllers.values
-            .filter { it.currentSession != null || it.busy || it.pendingApprovals.isNotEmpty() }
-            .map { HostSessionItem.Agent(it) }
     val activeSessionCount =
         sessionManager.sessions.count { isActiveStatus(it.status) } +
             sessionManager.sftpSessions.count { it.session != null } +
-            screenSessions.size +
-            agentSessionItems.count { it.isActive }
+            screenSessions.size
     val hasConnectedSshSession =
         sessionManager.sessions.any { it.status == ConnStatus.CONNECTED && it.moshSession == null }
 
@@ -1143,10 +1031,6 @@ fun AppRoot(repository: HostRepository) {
                                                     mono,
                                                     Modifier.weight(1f),
                                                     badge = activeSessionCount,
-                                                    badgeAlert =
-                                                        agentSessionItems.any {
-                                                            it.controller.pendingApprovals.isNotEmpty()
-                                                        },
                                                 ) {
                                                     homeTab = HomeTab.CONNECTIONS
                                                 }
@@ -1184,8 +1068,7 @@ fun AppRoot(repository: HostRepository) {
                                                                         it.createdAt,
                                                                     )
                                                                 } +
-                                                                screenSessions.map { HostSessionItem.Screen(it) } +
-                                                                agentSessionItems
+                                                                screenSessions.map { HostSessionItem.Screen(it) }
                                                         ).groupBy { it.hostId },
                                                     onAdd = { navigate(Screen.Edit(null)) },
                                                     onEdit = { navigate(Screen.Edit(it.id)) },
@@ -1207,7 +1090,6 @@ fun AppRoot(repository: HostRepository) {
                                                         // 断开该主机全部会话：终端断开保留 + SFTP 释放（与「全部关闭」一致）
                                                         sessionManager.closeAllForHost(host.id)
                                                         closeScreenForHost(host)
-                                                        agentControllerPool.remove(host.id)
                                                     },
                                                     onOpenSession = { controller ->
                                                         // 卡片点击 = 用当前配置连这台主机：配置/凭据已变更的旧会话不复用，
@@ -1247,12 +1129,10 @@ fun AppRoot(repository: HostRepository) {
                                                         // 关闭该主机全部会话：终端断开保留 + SFTP 释放
                                                         sessionManager.closeAllForHost(host.id)
                                                         closeScreenForHost(host)
-                                                        agentControllerPool.remove(host.id)
                                                     },
                                                     onDelete = { host ->
                                                         sessionManager.closeForHost(host.id)
                                                         closeScreenForHost(host)
-                                                        agentControllerPool.remove(host.id)
                                                         SecretStore.delete(
                                                             SECRET_SERVICE,
                                                             secretAccountFor(host.id, "password"),
@@ -1264,7 +1144,6 @@ fun AppRoot(repository: HostRepository) {
                                                         repository.deleteHost(host.id)
                                                         refreshHosts()
                                                     },
-                                                    onAgents = { host -> navigate(Screen.Agents(host.id)) },
                                                 )
 
                                             HomeTab.CONNECTIONS ->
@@ -1278,8 +1157,7 @@ fun AppRoot(repository: HostRepository) {
                                                                     it.createdAt,
                                                                 )
                                                             } +
-                                                            screenSessions.map { HostSessionItem.Screen(it) } +
-                                                            agentSessionItems,
+                                                            screenSessions.map { HostSessionItem.Screen(it) },
                                                     onOpen = { item ->
                                                         when (item) {
                                                             is HostSessionItem.Terminal -> {
@@ -1302,8 +1180,6 @@ fun AppRoot(repository: HostRepository) {
                                                                 navigate(Screen.Terminal)
                                                             }
                                                             is HostSessionItem.Screen -> showScreenSession(item.entry)
-                                                            is HostSessionItem.Agent ->
-                                                                navigate(Screen.Agents(item.controller.host.id))
                                                         }
                                                     },
                                                     onClose = { item ->
@@ -1337,8 +1213,6 @@ fun AppRoot(repository: HostRepository) {
                                                                 }
                                                             }
                                                             is HostSessionItem.Screen -> closeScreenForHost(item.entry.host)
-                                                            is HostSessionItem.Agent ->
-                                                                agentControllerPool.remove(item.controller.host.id)
                                                         }
                                                     },
                                                 )
@@ -1392,32 +1266,6 @@ fun AppRoot(repository: HostRepository) {
                                 },
                                 onCancel = ::navigateBack,
                             )
-                        }
-
-                        is Screen.Agents -> {
-                            val host = hosts.firstOrNull { it.id == s.hostId }
-                            if (host == null) {
-                                navigateBack()
-                            } else {
-                                val agentController = acquireAgentController(host)
-                                AgentScreen(
-                                    host = host,
-                                    repository = repository,
-                                    controller = agentController,
-                                    initialContext = s.context,
-                                    onRelease = { agentControllerPool.release(host.id) },
-                                    onBack = ::navigateBack,
-                                    // 屏幕远控（复用终端页推流基础设施）：会话条目/回调
-                                    // 由 AppRoot 持有，Agent 页内全屏播放、关闭/重连/安装/档位
-                                    // 走同一套 establishScreen 流程（Agent 连接不因切页而断）
-                                    screenEntry = screenSessions.firstOrNull { it.host.id == host.id },
-                                    onStartScreen = openScreen,
-                                    onCloseScreen = closeScreenForHost,
-                                    onReconnectScreen = reconnectScreenForHost,
-                                    onInstallScreenService = installScreenService,
-                                    onScreenConfigChange = streamConfigChange,
-                                )
-                            }
                         }
 
                         // 返回主页不断开：默认后台运行，会话保留在 SessionManager，
@@ -1613,8 +1461,6 @@ fun AppRoot(repository: HostRepository) {
                                     },
                                     // 浏览路径即时持久化：导航即保存（退后台保存为兜底）
                                     onSftpPathChanged = { _, _ -> sessionManager.persistNow() },
-                                    // 终端输出/SFTP 远端路径直达同主机 Agent，不经过剪贴板或文件中转。
-                                    onAskAgent = { host, context -> navigate(Screen.Agents(host.id, context)) },
                                     // SFTP 断线重连：重建会话替换 tab（保留 uiState 的路径/列表）
                                     onReconnectSftp = { tab ->
                                         // session 可空（进程重启恢复条目）：host.id + 引用双重匹配，
@@ -1686,24 +1532,6 @@ fun AppRoot(repository: HostRepository) {
                     ) { accept ->
                         req.deferred.complete(accept)
                         sftpHostKey = null
-                    }
-                }
-
-                // Agent 控制器可在离开页面后保留一分钟；认证请求因此也必须全局渲染。
-                agentAuth?.second?.let { req ->
-                    AuthPromptDialog(req.prompt) { answers ->
-                        req.deferred.complete(answers)
-                        if (agentAuth?.second === req) agentAuth = null
-                    }
-                }
-                agentHostKey?.second?.let { req ->
-                    HostKeyDialog(
-                        key = req.key,
-                        changed = req.changed,
-                        previousFingerprint = req.previousFingerprint,
-                    ) { accept ->
-                        req.deferred.complete(accept)
-                        if (agentHostKey?.second === req) agentHostKey = null
                     }
                 }
 

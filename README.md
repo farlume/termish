@@ -30,30 +30,22 @@
 
 <p align="center">
   <img src="docs/screenshots/terminal-en.png" width="190" alt="Herdr workspace in the Termish terminal, with the mobile key toolbar and a floating remote-screen window" />
-  <img src="docs/screenshots/hosts-en.png" width="190" alt="Termish host list with shortcuts for Terminal, Herdr, Files, Screen and Agents" />
-  <img src="docs/screenshots/agent-chat-en.png" width="190" alt="Native conversation with Codex in Termish" />
+  <img src="docs/screenshots/hosts-en.png" width="190" alt="Termish host list with shortcuts for Terminal, Herdr, Files and Screen" />
   <img src="docs/screenshots/files-en.png" width="190" alt="SFTP browser showing a generic project's folders and file actions" />
 </p>
-<p align="center"><sub><strong>Herdr + terminal · main workspace</strong> · Hosts · Native Agent chat · SFTP files. The terminal capture includes the floating remote-screen window. All four use the same iOS device presentation as <a href="https://termish.dev">termish.dev</a>.</sub></p>
+<p align="center"><sub><strong>Herdr + terminal · main workspace</strong> · Hosts · SFTP files. The terminal capture includes the floating remote-screen window. All three use the same iOS device presentation as <a href="https://termish.dev">termish.dev</a>.</sub></p>
 
 ## Quick start
 
 1. **Start from Hosts.** Open Hosts → `+`, enter the SSH address, username and
    password or private key. Verify the server's host key fingerprint on first connection.
-   Each host menu opens Terminal, Herdr, Files, remote screen or Agent chat.
+   Each host menu opens Terminal, Herdr, Files or remote screen.
 2. **Open Herdr.** Use the **Herdr** entry from the host. If it is not on the
    remote yet, Termish offers guided installation, then opens the workspace in
    the SSH or Mosh terminal.
 3. **Keep coding in your terminal workflow.** Start Codex from Herdr, give it a
    task, follow its output, upload a screenshot or file when useful, inspect the
    result through the remote-screen window, then return to the terminal.
-4. **Use native chat when it fits.** The **Agents** entry provides a phone-native
-   conversation for Codex, Claude Code and other supported CLIs. It is an
-   alternative interface, not a replacement for the Herdr terminal workspace.
-
-For Agent chat, the remote host needs the agent's own login or a
-supported API provider configuration. Missing supported CLIs can be installed
-from the app. You do not need a Termish account.
 
 For Mosh, choose **Mosh** in the host's connection settings. The remote needs
 `mosh-server` and a reachable UDP port; Termish offers guided installation when
@@ -64,12 +56,11 @@ you want terminal programs to survive client disconnects.
 
 | Capability | What you can do |
 | --- | --- |
-| **Host list and sessions** | Keep direct SSH and Mosh hosts in one place. From a host, open Terminal, Herdr, Files, remote screen or Agent chat, and see active sessions before you reconnect. |
+| **Host list and sessions** | Keep direct SSH and Mosh hosts in one place. From a host, open Terminal, Herdr, Files or remote screen, and see active sessions before you reconnect. |
 | **Terminal-first Herdr workspace** | Keep the familiar terminal workflow: enter Herdr, run Codex or Pi, switch workspaces and inspect live task output. Termish starts Herdr through SSH or Mosh and can guide its remote installation. |
 | **Remote screen** | View the remote desktop in a floating window or full screen; use touch or a virtual mouse to check and operate desktop apps alongside the terminal or Herdr. |
 | **Mobile development loop** | Give an agent a task, upload a screenshot or file, inspect diffs and remote files, then continue in the same terminal. |
 | **SSH + Mosh sessions** | Open multiple terminal tabs and run tmux, vim, htop or any TUI. Mosh supports network roaming and local echo prediction for typing over slower connections. |
-| **Optional native Agent chat** | Use Codex, Claude Code, Gemini CLI, OpenCode and Pi in a phone-native conversation. Follow streaming replies and tool calls, attach files, stop a task and resume conversations. |
 | **Files and input built for phones** | Upload, download, search and organize files through SFTP; preview images including SVG, and stream videos with native playback controls and seeking. Use a CTRL / ALT / ESC toolbar, touch gestures and Chinese IME support in the terminal. |
 | **Your hosts, your credentials** | Connect directly to your servers. Store saved secrets with Android Keystore or iOS Keychain. No Termish account, telemetry or hosted relay is required. |
 
@@ -83,11 +74,6 @@ Mosh. Begin in the **Hosts** list, then take the primary path:
 machine, while the phone provides the terminal, input, file transfer and a
 remote-screen view. A missing Herdr installation can be prepared from the app.
 No Termish relay or account sits in the connection.
-
-Native Agent chat is a separate option. It uploads the bundled Rust Bridge
-over SFTP and starts it for your remote user; the Bridge runs the selected agent
-and relays messages through the authenticated SSH connection. No Docker or extra
-public listening port is needed. It keeps conversations on the host and lets an active agent task continue while your phone is disconnected.
 
 Remote screen uses a versioned companion service in the computer's graphical
 session, installed from the app and accessed over SSH. Its standalone source,
@@ -103,21 +89,15 @@ management window (including GNOME without tray support). It probes NVENC, QSV a
 VAAPI encoders and falls back to software encoding if hardware is unavailable or fails.
 Lock-screen capture and control remain subject to the desktop's security policy.
 
-See the [Agent Bridge guide](agentBridge/README.md) for the protocol, supported
-approval types and remote storage layout.
-
 ## Privacy and connection behavior
 
 - **Direct connection:** Termish checks SSH host keys and stores saved credentials
-  using platform security facilities. Agent conversations are persisted on your remote host.
-- **Optional services:** configured AI and speech-recognition providers receive
-  the content required for those features and may charge for usage. Termish's
-  MIT license does not include a model subscription or API credits.
+  using platform security facilities.
+- **Optional services:** configured speech-recognition services receive
+  the content required for that feature and may charge for usage.
 - **Background limits:** iOS suspends the app in the background; some Android
   devices also restrict background connections. Termish reconnects on return.
-  Use tmux or Mosh for terminal continuity; the Agent Bridge owns its remote tasks.
-- **Approvals:** availability depends on the agent's protocol. Unsupported
-  interactive operations return an error rather than being silently approved.
+  Use tmux or Mosh for terminal continuity.
 
 [Privacy policy](docs/appstore/privacy-policy.md) · [Report a security issue](SECURITY.md)
 
@@ -140,7 +120,6 @@ for unit and integration tests, iOS builds, and development conventions.
 | Component | Source / guide |
 | --- | --- |
 | Mobile app | [Shared UI and platform code](composeApp/src) · [Architecture](docs/architecture.md) |
-| Agent Bridge | [Rust companion and protocol](agentBridge/README.md) |
 | Terminal and input | [Terminal emulator](docs/terminal-emulator.md) · [Input pipeline](docs/input-pipeline.md) |
 | Connections and files | [SSH](docs/ssh-transport.md) · [Mosh](docs/mosh.md) · [SFTP](docs/sftp.md) |
 | Cryptography | [Implementation and threat model](composeApp/src/commonMain/kotlin/dev/termish/crypto/README.md) |

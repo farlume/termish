@@ -395,33 +395,6 @@ internal class TerminalGitCommandRunner(
     }
 }
 
-/**
- * Agent 对话页的 git 执行器：复用 Agent Bridge 的控制连接跑独立 exec 通道
- * （不注入、不干扰正在运行的 agent），工作目录 = Agent 会话 cwd
- * （agent 正在操作的项目目录，比提示符探测更准）。
- */
-internal class AgentGitCommandRunner(
-    private val controller: dev.termish.agent.AgentBridgeController,
-) : GitCommandRunner {
-    override var workdir: String? = null
-
-    override suspend fun fetchWorkdir(): String? {
-        val cwd = controller.currentSession?.cwd?.takeIf { it.isNotBlank() }
-        workdir = cwd
-        return cwd
-    }
-
-    override suspend fun run(
-        command: String,
-        timeoutMs: Long,
-    ): String {
-        val dir = workdir ?: throw GitWorkdirUnknownException()
-        val full = gitCommandInDirectory(dir, command)
-        val out = controller.runRemoteCommand(full, timeoutMs) ?: throw GitTimeoutException()
-        return stripAnsiOutput(out)
-    }
-}
-
 /** 整条命令链都在仓库目录执行；`git -C` 只能约束第一个 `git`，无法覆盖 `&& git …`。 */
 internal fun gitCommandInDirectory(
     directory: String,

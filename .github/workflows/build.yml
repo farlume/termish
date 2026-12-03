@@ -27,7 +27,6 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
           sh scripts/service-build.sh build-screen --all
-          sh scripts/service-build.sh build-agent --all
       - name: Import signed release service payloads
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -44,14 +43,12 @@ jobs:
           done
           python3 scripts/remote-payloads.py unpack "$RUNNER_TEMP/$ARCHIVE" "$(git rev-parse HEAD)"
           sh scripts/service-build.sh pack-screen
-          sh scripts/service-build.sh pack-agent
           python3 scripts/remote-payloads.py verify-macos
       - uses: actions/upload-artifact@v4
         with:
           name: remote-service-payloads
           path: |
             screenService/build/binaries/
-            agentBridge/build/binaries/
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------

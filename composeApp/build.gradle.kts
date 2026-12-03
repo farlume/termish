@@ -74,7 +74,6 @@ kotlin {
     sourceSets {
         commonMain {
             kotlin.srcDir(layout.buildDirectory.dir("generated/screenService/kotlin"))
-            kotlin.srcDir(layout.buildDirectory.dir("generated/agentBridge/kotlin"))
         }
         val androidMain by getting
         val androidUnitTest by getting
@@ -186,8 +185,8 @@ android {
         applicationId = "dev.termish.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 52
-        versionName = "1.8.14"
+        versionCode = 53
+        versionName = "1.8.15"
     }
     packaging {
         resources {

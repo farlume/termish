@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -76,8 +75,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.termish.agent.AgentBridgeController
-import dev.termish.agent.AgentBridgeState
 import dev.termish.data.ConnectionMode
 import dev.termish.data.Host
 import dev.termish.generated.resources.Res
@@ -155,23 +152,6 @@ sealed interface HostSessionItem {
         override val isConnecting: Boolean get() = entry.session == null
         override val isConnected: Boolean get() = entry.session != null
     }
-
-    data class Agent(
-        val controller: AgentBridgeController,
-    ) : HostSessionItem {
-        override val hostId: String get() = controller.host.id
-        override val createdAt: Long get() = controller.createdAt
-        override val isActive: Boolean
-            get() =
-                controller.busy ||
-                    controller.pendingApprovals.isNotEmpty() ||
-                    controller.state == AgentBridgeState.CONNECTING ||
-                    controller.state == AgentBridgeState.INSTALLING ||
-                    controller.state == AgentBridgeState.READY
-        override val isConnecting: Boolean
-            get() = controller.state == AgentBridgeState.CONNECTING || controller.state == AgentBridgeState.INSTALLING
-        override val isConnected: Boolean get() = controller.state == AgentBridgeState.READY
-    }
 }
 
 /** 活跃会话判定：连接中/认证中/已连接都算（与连接页状态点同源）。 */
@@ -189,7 +169,6 @@ fun HostListScreen(
     onConnectBatch: (List<Host>) -> Unit,
     onDisconnect: (Host) -> Unit,
     onDelete: (Host) -> Unit,
-    onAgents: (Host) -> Unit,
     onOpenSession: (TerminalController) -> Unit,
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
@@ -353,7 +332,6 @@ fun HostListScreen(
                                         is HostSessionItem.Terminal -> onOpenSession(target.controller)
                                         is HostSessionItem.Sftp -> onOpenSftp(target.host, target.session)
                                         is HostSessionItem.Screen -> onOpenScreenSession(target.entry)
-                                        is HostSessionItem.Agent -> onAgents(host)
                                         null -> onConnect(host)
                                     }
                                 }
@@ -386,7 +364,6 @@ fun HostListScreen(
                                     onOpenScreen(host)
                                 }
                             },
-                            onAgents = { onAgents(host) },
                             onOpenSession = onOpenSession,
                             onOpenSftp = onOpenSftp,
                             onOpenScreenSession = onOpenScreenSession,
@@ -507,7 +484,6 @@ private fun HostCard(
     onHerdr: () -> Unit,
     onSftp: () -> Unit,
     onScreen: () -> Unit,
-    onAgents: () -> Unit,
     onOpenSession: (TerminalController) -> Unit,
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
@@ -636,7 +612,6 @@ private fun HostCard(
                         onHerdr = onHerdr,
                         onSftp = onSftp,
                         onScreen = onScreen,
-                        onAgents = onAgents,
                         onOpenTerminal = onOpenSession,
                         onOpenSftp = onOpenSftp,
                         onOpenScreenSession = onOpenScreenSession,
@@ -656,7 +631,6 @@ private fun HostMoreMenu(
     onHerdr: () -> Unit,
     onSftp: () -> Unit,
     onScreen: () -> Unit,
-    onAgents: () -> Unit,
     onOpenTerminal: (TerminalController) -> Unit,
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
@@ -731,14 +705,6 @@ private fun HostMoreMenu(
                     onScreen()
                 },
             )
-            DropdownMenuItem(
-                text = { Text(s.hostsActionAgents) },
-                leadingIcon = { Icon(Icons.Default.SmartToy, contentDescription = null) },
-                onClick = {
-                    open = false
-                    onAgents()
-                },
-            )
             if (sessions.isNotEmpty()) {
                 HorizontalDivider()
                 Text(
@@ -762,14 +728,6 @@ private fun HostMoreMenu(
                         is HostSessionItem.Sftp -> if (item.session != null) s.hostsActive else s.connStatusClosed
                         is HostSessionItem.Screen ->
                             if (item.isConnecting) s.connStatusConnecting else s.hostsActive
-                        is HostSessionItem.Agent ->
-                            when {
-                                item.controller.pendingApprovals.isNotEmpty() -> s.nativeAgents.sessionWaitingApproval
-                                item.controller.busy -> s.nativeAgents.sessionRunning
-                                item.isConnecting -> s.connStatusConnecting
-                                item.isConnected -> s.hostsActive
-                                else -> s.connStatusClosed
-                            }
                     }
                 val statusColor =
                     when (item) {
@@ -789,13 +747,6 @@ private fun HostMoreMenu(
                             }
                         is HostSessionItem.Screen ->
                             if (item.isConnecting) StatusColors.Warning else StatusColors.Connected
-                        is HostSessionItem.Agent ->
-                            when {
-                                item.controller.pendingApprovals.isNotEmpty() -> StatusColors.Warning
-                                item.isConnected -> StatusColors.Connected
-                                item.isConnecting -> StatusColors.Warning
-                                else -> StatusColors.Neutral
-                            }
                     }
                 when (item) {
                     is HostSessionItem.Terminal ->
@@ -865,25 +816,6 @@ private fun HostMoreMenu(
                             onClick = {
                                 open = false
                                 onOpenScreenSession(item.entry)
-                            },
-                        )
-                    is HostSessionItem.Agent ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${item.controller.currentSession?.title ?: s.hostsActionAgents} · " +
-                                        formatSessionCreatedAt(item.createdAt),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Default.SmartToy, contentDescription = null) },
-                            trailingIcon = {
-                                Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
-                            },
-                            onClick = {
-                                open = false
-                                onAgents()
                             },
                         )
                 }

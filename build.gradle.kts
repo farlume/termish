@@ -99,23 +99,6 @@ tasks.register<RunDebugTask>("runDebug") {
 }
 
 /** 原生服务构建与资源打包：开发机交叉编译，远端只需运行可执行文件。 */
-val agentBridgeRustBuild = tasks.register<ExecTask>("agentBridgeRustBuild") {
-    group = "build"
-    inputs.files(fileTree("agentBridge/rust") { exclude("target/**", ".gitignore") })
-    inputs.files(fileTree("tools/service-build") { exclude("target/**", ".gitignore") })
-    inputs.files("scripts/service-build.sh", "LICENSES/TermishScreen-Rust.txt")
-    outputs.dir(layout.projectDirectory.dir("agentBridge/build/binaries"))
-    doLast { run("sh", "scripts/service-build.sh", "build-agent") }
-}
-val agentBridgeBuild = tasks.register<ExecTask>("agentBridgeBuild") {
-    group = "build"
-    dependsOn(agentBridgeRustBuild)
-    inputs.dir(layout.projectDirectory.dir("agentBridge/build/binaries"))
-    inputs.files(fileTree("tools/service-build") { exclude("target/**", ".gitignore") })
-    outputs.file(layout.projectDirectory.file("composeApp/build/generated/agentBridge/kotlin/dev/termish/agent/AgentBridgeAssets.kt"))
-    outputs.dir(layout.projectDirectory.dir("composeApp/src/commonMain/composeResources/files/termish-agent"))
-    doLast { run("sh", "scripts/service-build.sh", "pack-agent") }
-}
 val screenServiceRustBuild = tasks.register<ExecTask>("screenServiceRustBuild") {
     group = "build"
     inputs.property("macosSigningIdentity", providers.environmentVariable("TERMISH_SCREEN_MACOS_SIGN_IDENTITY").orElse(""))
@@ -139,7 +122,7 @@ val screenServiceBuild = tasks.register<ExecTask>("screenServiceBuild") {
 }
 project(":composeApp").tasks.configureEach {
     if ((name.startsWith("compile") && name.contains("Kotlin")) || name.startsWith("copyNonXmlValueResourcesFor") || name == "generateComposeResClass") {
-        dependsOn(screenServiceBuild, agentBridgeBuild)
+        dependsOn(screenServiceBuild)
     }
 }
 tasks.register<ExecTask>("screenServiceRustTest") {
@@ -149,10 +132,6 @@ tasks.register<ExecTask>("screenServiceRustTest") {
 tasks.register("screenServiceTest") {
     group = "verification"
     dependsOn("screenServiceRustTest")
-}
-tasks.register<ExecTask>("agentBridgeTest") {
-    group = "verification"
-    doLast { run("sh", "scripts/service-test.sh", "agentBridge") }
 }
 
 /** 卸载后重装：解决设备上旧签名/旧版本冲突（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。 */

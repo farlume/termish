@@ -14,7 +14,7 @@ import tempfile
 TARGETS = ("Darwin-arm64", "Darwin-x86_64", "Linux-aarch64", "Linux-x86_64")
 FILES = tuple(
     f"{service}/build/binaries/{name}"
-    for service, prefix in (("screenService", "termish-screen"), ("agentBridge", "termish-agent"))
+    for service, prefix in (("screenService", "termish-screen"),)
     for name in ("manifest.json", *(f"{prefix}-{target}" for target in TARGETS))
 )
 METADATA = "remote-services.json"

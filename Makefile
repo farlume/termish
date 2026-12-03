@@ -40,7 +40,7 @@ screen-service: ## 构建 Rust 远端服务并打包到手机资源
 
 .PHONY: test
 test: ## 单元测试 + 集成测试（sshd/mosh 不在时自动 SKIP）
-	$(GRADLEW) agentBridgeTest screenServiceTest :composeApp:testDebugUnitTest
+	$(GRADLEW) screenServiceTest :composeApp:testDebugUnitTest
 
 .PHONY: test-integration
 test-integration: ## 集成测试：自动起 sshd 后跑（gradle testIntegration）
