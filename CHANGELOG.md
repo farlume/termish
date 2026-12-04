@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.22] - 2026-12-04
+
+### 修复与优化
+
+- **远程画面外接物理键盘免展开输入**：隐藏输入焦点在操作模式下常驻保留，收起底部工具栏/软键盘后仍可直接用平板外接键盘打字
+- **远程画面图标矢量统一**：悬浮胶囊与控制中心图标全部替换为 Material 矢量图标，移除系统 emoji 混排
+
 ## [1.8.21] - 2026-12-04
 
 ### 优化
@@ -813,7 +820,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.21...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.22...HEAD
+[1.8.22]: https://github.com/farlume/termish/compare/v1.8.21...v1.8.22
 [1.8.21]: https://github.com/farlume/termish/compare/v1.8.20...v1.8.21
 [1.8.20]: https://github.com/farlume/termish/compare/v1.8.19...v1.8.20
 [1.8.19]: https://github.com/farlume/termish/compare/v1.8.18...v1.8.19

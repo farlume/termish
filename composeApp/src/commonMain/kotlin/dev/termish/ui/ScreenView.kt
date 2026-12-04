@@ -34,10 +34,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,6 +83,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -1116,15 +1127,15 @@ fun ScreenContent(
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        ControlCenterTile("📤", "发送文件", false) {
+                        ControlCenterTile(Icons.Filled.Upload, "发送文件", false) {
                             controlCenterOpen = false
                             desktopFilePicker()
                         }
-                        ControlCenterTile("⊞", "调度中心", false) {
+                        ControlCenterTile(Icons.Filled.Apps, "调度中心", false) {
                             controlCenterOpen = false
                             state.keySender?.invoke(ScreenControlPacket.KeyCode.UP, ScreenControlPacket.MOD_CONTROL, "")
                         }
-                        ControlCenterTile("📋", "剪贴板", false) {
+                        ControlCenterTile(Icons.Filled.ContentPaste, "剪贴板", false) {
                             screenScope.launch {
                                 val remote = state.clipboardPull?.invoke()
                                 if (!remote.isNullOrEmpty()) {
@@ -1143,7 +1154,7 @@ fun ScreenContent(
                             }
                             controlCenterOpen = false
                         }
-                        ControlCenterTile("🖥", "屏幕 D${state.displayIndex}", state.displayIndex > 1) {
+                        ControlCenterTile(Icons.Filled.Monitor, "屏幕 D${state.displayIndex}", state.displayIndex > 1) {
                             state.displayIndex = if (state.displayIndex >= 3) 1 else state.displayIndex + 1
                             onStreamConfigChange(state.streamFps, currentScale)
                         }
@@ -1159,14 +1170,18 @@ fun ScreenContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ControlCenterTile("👆", if (state.controlMode) "操作中" else "纯观看", state.controlMode) {
+                        ControlCenterTile(
+                            if (state.controlMode) Icons.Filled.TouchApp else Icons.Filled.Visibility,
+                            if (state.controlMode) "操作中" else "纯观看",
+                            state.controlMode,
+                        ) {
                             state.controlMode = !state.controlMode
                         }
-                        ControlCenterTile("HD", "高锐度", state.sharpText) {
+                        ControlCenterTile(Icons.Filled.Hd, "高锐度", state.sharpText) {
                             state.sharpText = !state.sharpText
                             onStreamConfigChange(state.streamFps, currentScale)
                         }
-                        ControlCenterTile("⌘", "快捷键", shortcutGridOpen) {
+                        ControlCenterTile(Icons.Filled.KeyboardCommandKey, "快捷键", shortcutGridOpen) {
                             controlCenterOpen = false
                             closeVirtualMouse()
                             shortcutGridOpen = true
@@ -1204,7 +1219,7 @@ fun ScreenContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CapsuleActionButton("🖱", active = virtualMouseOpen) {
+                    CapsuleActionButton(Icons.Filled.Mouse, active = virtualMouseOpen) {
                         controlCenterOpen = false
                         if (virtualMouseOpen) {
                             closeVirtualMouse()
@@ -1214,19 +1229,19 @@ fun ScreenContent(
                             rightControlAreaPx = 0f
                         }
                     }
-                    CapsuleActionButton("⌨", active = keyboardOpen) {
+                    CapsuleActionButton(Icons.Filled.Keyboard, active = keyboardOpen) {
                         controlCenterOpen = false
                         closeVirtualMouse()
                         state.controlMode = true
                         shortcutGridOpen = false
                         keyboardOpen = true
                     }
-                    CapsuleActionButton("▭", active = state.touchpadMode) {
+                    CapsuleActionButton(Icons.Filled.TouchApp, active = state.touchpadMode) {
                         controlCenterOpen = false
                         state.controlMode = true
                         state.touchpadMode = !state.touchpadMode
                     }
-                    CapsuleActionButton("⋮", active = controlCenterOpen) {
+                    CapsuleActionButton(Icons.Filled.MoreVert, active = controlCenterOpen) {
                         controlCenterOpen = !controlCenterOpen
                     }
                 }
@@ -1307,7 +1322,10 @@ fun ScreenContent(
                 RemoteKeyBar(
                     activeMods = activeMods,
                     capsOn = capsOn,
-                    onKeyboardToggle = { keyboardOpen = false },
+                    onKeyboardToggle = {
+                        keyboardOpen = false
+                        keyboardController?.hide()
+                    },
                     onModToggle = { mod ->
                         activeMods = if (activeMods and mod != 0) activeMods and mod.inv() else activeMods or mod
                         keyFocus.requestFocus()
@@ -1323,7 +1341,22 @@ fun ScreenContent(
                     },
                 )
             }
-            // 隐藏输入框：获得焦点即弹软键盘；onValueChange 差异 → 文本/删除键。
+        }
+
+        // 隐藏输入框常驻（只要处于操作模式即保留在组合树中并维持焦点）：
+        // 平板插着外接物理键盘时，即使底部工具栏/软键盘收起也能直接打字（对齐 OPPO Pad）。
+        if (state.controlMode) {
+            LaunchedEffect(state.controlMode, keyboardOpen, shortcutGridOpen) {
+                if (!shortcutGridOpen) {
+                    runCatching { keyFocus.requestFocus() }
+                    if (keyboardOpen) {
+                        keyboardController?.show()
+                    } else {
+                        keyboardController?.hide()
+                    }
+                }
+            }
+            // 隐藏输入框：onValueChange 差异 → 文本/删除键。
             // IME 组合（中文拼音）期间不发送，上屏（组合结束）发最终文本
             Box(Modifier.fillMaxWidth().height(1.dp)) {
                 val keySenderLocal = state.keySender
@@ -2153,7 +2186,7 @@ fun ScreenPiP(
 
 @Composable
 private fun CapsuleActionButton(
-    glyph: String,
+    icon: ImageVector,
     active: Boolean,
     onClick: () -> Unit,
 ) {
@@ -2165,17 +2198,18 @@ private fun CapsuleActionButton(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = glyph,
-            color = Color.White,
-            fontSize = 16.sp,
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(19.dp),
         )
     }
 }
 
 @Composable
 private fun ControlCenterTile(
-    glyph: String,
+    icon: ImageVector,
     label: String,
     active: Boolean,
     onClick: () -> Unit,
@@ -2196,7 +2230,12 @@ private fun ControlCenterTile(
                 .background(if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(glyph, color = Color.White, fontSize = 17.sp)
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(21.dp),
+            )
         }
         Spacer(Modifier.height(4.dp))
         Text(
