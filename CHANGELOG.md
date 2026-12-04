@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.28] - 2026-12-04
+
+### 修复
+
+- **修复 Release APK 缺失 macOS 推流服务端产物的问题**：GitHub Actions Android 构建任务跳过 Ubuntu 上的 `:screenServiceRustBuild` 重编，完整保留已签名的 `Darwin-arm64` / `Darwin-x86_64` 与 Linux 全量服务端产物，解决安装 macOS 推流服务时误报「仅支持 macOS / Linux（Darwin/arm64）」的问题
+
 ## [1.8.27] - 2026-12-04
 
 ### 新增
@@ -855,7 +861,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.27...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.28...HEAD
+[1.8.28]: https://github.com/farlume/termish/compare/v1.8.27...v1.8.28
 [1.8.27]: https://github.com/farlume/termish/compare/v1.8.26...v1.8.27
 [1.8.26]: https://github.com/farlume/termish/compare/v1.8.25...v1.8.26
 [1.8.25]: https://github.com/farlume/termish/compare/v1.8.24...v1.8.25

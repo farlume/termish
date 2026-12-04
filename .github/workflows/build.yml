@@ -124,6 +124,7 @@ jobs:
           ./gradlew \
             :composeApp:assembleRelease \
             :composeApp:bundleRelease \
+            -x :screenServiceRustBuild \
             -x :composeApp:lintVitalAnalyzeRelease \
             -x :composeApp:lintVitalReportRelease \
             -x :composeApp:lintVitalRelease
