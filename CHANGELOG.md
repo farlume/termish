@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.33] - 2026-12-05
+
+### 新增
+
+- **原生 Herdr App（`herdr-core`）集成**：主机列表更多菜单新增独立 **Herdr App** 入口（保留原 Herdr TUI 入口不冲突），通过 SSH 对接远端 `hc` 展示高信息密度原生 `switch` 面板（`agents` + `spaces` / `tabs`），支持 1 步 `hc attach` 进 Termish 原生终端、新建工作区/标签与关闭终端，与 Mac 桌面端 `Herdr.app` 实时互通
+
 ## [1.8.32] - 2026-12-04
 
 ### 新增
@@ -886,7 +892,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.32...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.33...HEAD
+[1.8.33]: https://github.com/farlume/termish/compare/v1.8.32...v1.8.33
 [1.8.32]: https://github.com/farlume/termish/compare/v1.8.31...v1.8.32
 [1.8.31]: https://github.com/farlume/termish/compare/v1.8.30...v1.8.31
 [1.8.30]: https://github.com/farlume/termish/compare/v1.8.29...v1.8.30

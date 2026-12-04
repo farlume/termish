@@ -180,6 +180,10 @@ private sealed interface Screen {
         val host: Host,
     ) : Screen
 
+    data class HerdrSpaces(
+        val host: Host,
+    ) : Screen
+
     /** 直接持有 controller 引用：会话由 SessionManager 管理，跨页面存活。 */
     data object Terminal : Screen
 }
@@ -1126,6 +1130,9 @@ fun AppRoot(repository: HostRepository) {
                                                     onOpenServices = { host ->
                                                         navigate(Screen.Services(host))
                                                     },
+                                                    onOpenHerdrApp = { host ->
+                                                        navigate(Screen.HerdrSpaces(host))
+                                                    },
                                                 )
 
                                             HomeTab.CONNECTIONS ->
@@ -1226,6 +1233,22 @@ fun AppRoot(repository: HostRepository) {
                             HostServicesScreen(
                                 host = s.host,
                                 repository = repository,
+                                onBack = ::navigateBack,
+                            )
+                        }
+
+                        is Screen.HerdrSpaces -> {
+                            HerdrSpacesScreen(
+                                host = s.host,
+                                repository = repository,
+                                onAttach = { item ->
+                                    val attachedHost =
+                                        s.host.copy(
+                                            name = "${item.spaceName} · ${item.tabName}",
+                                            startupCommand = HerdrCoreManager.attachCommand(item.address),
+                                        )
+                                    openHostTerminal(attachedHost, TerminalLaunchMode.SHELL)
+                                },
                                 onBack = ::navigateBack,
                             )
                         }

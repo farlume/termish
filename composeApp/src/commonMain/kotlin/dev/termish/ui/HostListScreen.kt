@@ -177,6 +177,7 @@ fun HostListScreen(
     onCloseAllSessions: (Host) -> Unit,
     onImportHosts: (List<Host>) -> Unit = {},
     onOpenServices: (Host) -> Unit = {},
+    onOpenHerdrApp: (Host) -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
@@ -379,6 +380,7 @@ fun HostListScreen(
                             onOpenScreenSession = onOpenScreenSession,
                             onCloseAllSessions = { onCloseAllSessions(host) },
                             onServices = { onOpenServices(host) },
+                            onHerdrApp = { onOpenHerdrApp(host) },
                         )
                     }
                 }
@@ -550,6 +552,7 @@ private fun HostCard(
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAllSessions: () -> Unit,
     onServices: () -> Unit = {},
+    onHerdrApp: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     val sys = host.system.ifBlank { host.hostname }
@@ -679,6 +682,7 @@ private fun HostCard(
                         onOpenScreenSession = onOpenScreenSession,
                         onCloseAll = onCloseAllSessions,
                         onServices = onServices,
+                        onHerdrApp = onHerdrApp,
                     )
                 }
             }
@@ -699,6 +703,7 @@ private fun HostMoreMenu(
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAll: () -> Unit,
     onServices: () -> Unit = {},
+    onHerdrApp: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var open by remember { mutableStateOf(false) }
@@ -751,6 +756,16 @@ private fun HostMoreMenu(
                 onClick = {
                     open = false
                     onHerdr()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Herdr App") },
+                leadingIcon = {
+                    Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                },
+                onClick = {
+                    open = false
+                    onHerdrApp()
                 },
             )
             DropdownMenuItem(
