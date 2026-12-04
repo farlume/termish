@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
@@ -298,6 +297,7 @@ fun TerminalScreen(
     val screenWidthDp = with(screenDensity) { screenSize.width.toDp() }
     val canSplit = screenWidthDp >= 720.dp && tabs.size >= 2
     var splitEnabled by remember { mutableStateOf(false) }
+    var searchTriggerSeq by remember { mutableIntStateOf(0) }
     val secondaryTab =
         if (canSplit && splitEnabled) {
             tabs.firstOrNull { it.id != current.id }
@@ -338,6 +338,7 @@ fun TerminalScreen(
                         onStreamConfigChange = { host, fps, scale ->
                             onStreamConfigChange(host, fps, scale)
                         },
+                        searchTriggerSeq = if (tab.id == current.id) searchTriggerSeq else 0,
                     )
                 is SessionTab.Sftp ->
                     SftpContent(
@@ -381,6 +382,7 @@ fun TerminalScreen(
                 canSplit = canSplit,
                 splitEnabled = splitEnabled,
                 onToggleSplit = { splitEnabled = !splitEnabled },
+                onSearch = if (current is SessionTab.Terminal) ({ searchTriggerSeq++ }) else null,
             )
             if (secondaryTab != null) {
                 Row(Modifier.fillMaxSize()) {
@@ -510,6 +512,8 @@ private fun TerminalBody(
     onSftpPathChanged: (Host, String) -> Unit = { _, _ -> },
     /** 屏幕（菜单项）：打开当前主机的远程画面。 */
     onOpenScreen: (Host) -> Unit = {},
+    /** 顶部搜索图标点击序号：每次递增切换搜索栏展开/收起。 */
+    searchTriggerSeq: Int = 0,
     /** 终端页小窗：当前主机活跃屏幕会话的 uiState（点击 = 就地全屏）。 */
     screenPip: ScreenUiState? = null,
     /** 小窗 ✕：关闭当前屏幕会话（由 AppRoot 销毁会话并移除条目）。 */
@@ -561,6 +565,12 @@ private fun TerminalBody(
     // ---- 终端内容搜索 ----
     var searchOpen by remember(controller) { mutableStateOf(false) }
     var searchQuery by remember(controller) { mutableStateOf("") }
+    LaunchedEffect(searchTriggerSeq) {
+        if (searchTriggerSeq > 0) {
+            searchOpen = !searchOpen
+            if (!searchOpen) searchQuery = ""
+        }
+    }
     var activeSearchIndex by remember(controller) { mutableIntStateOf(0) }
     var searchScrollSeq by remember(controller) { mutableIntStateOf(0) }
     val searchMatches =
@@ -819,7 +829,7 @@ private fun TerminalBody(
     if (portForwardDialogOpen) {
         AlertDialog(
             onDismissRequest = { portForwardDialogOpen = false },
-            title = { Text("SSH Port Forward") },
+            title = { Text(s.terminalPortForward) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1401,27 +1411,8 @@ private fun TerminalBody(
                         items =
                             listOf(
                                 CanvasMenuAction(
-                                    id = "search",
-                                    label = s.terminalSearch,
-                                    icon = Icons.Filled.Search,
-                                    onClick = {
-                                        toolMenuOpen = false
-                                        searchOpen = true
-                                    },
-                                ),
-                                CanvasMenuAction(
-                                    id = "quick_upload",
-                                    label = s.upload.quickUploadLabel,
-                                    icon = Icons.Filled.Image,
-                                    onClick = {
-                                        toolMenuOpen = false
-                                        uploadDir = "/tmp"
-                                        filePicker()
-                                    },
-                                ),
-                                CanvasMenuAction(
                                     id = "port_forward",
-                                    label = "Port Forward",
+                                    label = s.terminalPortForward,
                                     icon = Icons.Filled.Link,
                                     onClick = {
                                         toolMenuOpen = false
@@ -1469,15 +1460,6 @@ private fun TerminalBody(
                                     onClick = {
                                         toolMenuOpen = false
                                         onOpenScreen(controller.host)
-                                    },
-                                ),
-                                CanvasMenuAction(
-                                    id = "favorites",
-                                    label = s.sftpExt.favoritesTitle,
-                                    icon = Icons.Filled.Star,
-                                    onClick = {
-                                        toolMenuOpen = false
-                                        onOpenFavorites(controller.host)
                                     },
                                 ),
                                 CanvasMenuAction(
@@ -1836,6 +1818,7 @@ private fun TerminalTabBar(
     canSplit: Boolean = false,
     splitEnabled: Boolean = false,
     onToggleSplit: () -> Unit = {},
+    onSearch: (() -> Unit)? = null,
 ) {
     val s = LocalAppStrings.current
     var addOpen by remember { mutableStateOf(false) }
@@ -1949,6 +1932,15 @@ private fun TerminalTabBar(
                             onPositioned = { x, w -> chipLayout[tab.id] = x to w },
                         )
                     }
+                }
+            }
+            if (onSearch != null) {
+                IconButton(onClick = onSearch) {
+                    Icon(
+                        Icons.Filled.Search,
+                        contentDescription = s.terminalSearch,
+                        tint = barForeground,
+                    )
                 }
             }
             if (canSplit) {

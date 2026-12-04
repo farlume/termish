@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.17] - 2026-12-04
+
+### 优化
+
+- **精简终端悬浮工具菜单**：移除与「上传文件」重复的「快传到 `/tmp`」，将「收藏夹」收敛至文件管理内，菜单缩减至 5 项（端口转发 / Git / 上传文件 / 远程画面 / 文件管理）
+- **搜索入口上移**：将终端内容搜索按钮移至顶部 Tab 栏右侧，点击即可展开/收起搜索栏
+- **端口转发中文化**：补齐「端口转发」菜单项与弹窗标题的中英文文案
+
 ## [1.8.16] - 2026-12-04
 
 ### 新增
@@ -773,7 +781,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.16...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.17...HEAD
+[1.8.17]: https://github.com/farlume/termish/compare/v1.8.16...v1.8.17
 [1.8.16]: https://github.com/farlume/termish/compare/v1.8.15...v1.8.16
 [1.8.15]: https://github.com/farlume/termish/compare/v1.8.14...v1.8.15
 [1.8.14]: https://github.com/farlume/termish/compare/v1.8.13...v1.8.14
