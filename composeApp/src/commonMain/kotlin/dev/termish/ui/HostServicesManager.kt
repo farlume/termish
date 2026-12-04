@@ -49,17 +49,28 @@ object HostServicesManager {
         SCREEN_VER=""
         SCREEN_PATH=""
         SCREEN_PERM=""
-        if [ -f "${'$'}HOME/.termish-screen/relay.py" ] || [ -x "${'$'}HOME/.termish-screen/termish-screen" ] || [ -d "${'$'}HOME/Applications/Termish Helper.app" ]; then
+        MAC_APP="${'$'}HOME/Library/Application Support/termish/Termish Helper.app"
+        MAC_HELPER="${'$'}MAC_APP/Contents/MacOS/Termish Helper"
+        if [ -d "${'$'}MAC_APP" ] || [ -f "${'$'}HOME/.termish-screen.version" ] || [ -f "${'$'}HOME/.termish-screen/relay.py" ] || [ -x "${'$'}HOME/.local/bin/termish-screen" ] || [ -x "${'$'}HOME/.termish-screen/termish-screen" ]; then
           SCREEN_INSTALLED=1
-          SCREEN_PATH="${'$'}HOME/.termish-screen"
-          [ -f "${'$'}HOME/.termish-screen/version" ] && SCREEN_VER="${'$'}(cat "${'$'}HOME/.termish-screen/version" 2>/dev/null | head -n1)"
+          if [ -d "${'$'}MAC_APP" ]; then
+            SCREEN_PATH="${'$'}MAC_APP"
+          elif [ -x "${'$'}HOME/.local/bin/termish-screen" ]; then
+            SCREEN_PATH="${'$'}HOME/.local/bin/termish-screen"
+          else
+            SCREEN_PATH="${'$'}HOME/.termish-screen"
+          fi
+          if [ -f "${'$'}HOME/.termish-screen.version" ]; then
+            SCREEN_VER="${'$'}(cat "${'$'}HOME/.termish-screen.version" 2>/dev/null | head -n1)"
+          elif [ -f "${'$'}HOME/.termish-screen/version" ]; then
+            SCREEN_VER="${'$'}(cat "${'$'}HOME/.termish-screen/version" 2>/dev/null | head -n1)"
+          fi
         fi
         if pgrep -f 'termish-screen|Termish Helper|relay\.py' >/dev/null 2>&1; then
           SCREEN_RUNNING=1
         fi
         if [ "${'$'}(uname -s 2>/dev/null)" = "Darwin" ]; then
-          HELPER="${'$'}HOME/Applications/Termish Helper.app/Contents/MacOS/Termish Helper"
-          [ -x "${'$'}HELPER" ] && SCREEN_PERM="${'$'}("${'$'}HELPER" --display-state 2>&1 | tr '\n' ' ' | cut -c1-120)"
+          [ -x "${'$'}MAC_HELPER" ] && SCREEN_PERM="${'$'}("${'$'}MAC_HELPER" --display-state 2>&1 | tr '\n' ' ' | cut -c1-120)"
         fi
         echo "SCREEN:${'$'}SCREEN_INSTALLED|${'$'}SCREEN_RUNNING|${'$'}SCREEN_VER|${'$'}SCREEN_PATH|${'$'}SCREEN_PERM"
 
@@ -139,6 +150,39 @@ object HostServicesManager {
         return runRemote(host, repository, cmd, timeoutMs = 15_000)
     }
 
+    suspend fun install(
+        host: Host,
+        repository: HostRepository,
+        kind: ManagedServiceKind,
+    ): Result<String> {
+        val cmd =
+            when (kind) {
+                ManagedServiceKind.HERDR ->
+                    """
+                    export PATH="${'$'}HOME/.local/bin:${'$'}HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${'$'}PATH"
+                    if command -v brew >/dev/null 2>&1; then
+                      brew install herdr
+                    elif command -v cargo >/dev/null 2>&1; then
+                      cargo install herdr
+                    else
+                      echo "Install Homebrew or Cargo first, or open Herdr from host menu for guided install"
+                    fi
+                    """.trimIndent()
+                ManagedServiceKind.MOSH ->
+                    """
+                    export PATH="/opt/homebrew/bin:/usr/local/bin:${'$'}PATH"
+                    if command -v brew >/dev/null 2>&1; then
+                      brew install mosh
+                    else
+                      echo "Please install mosh via package manager (e.g. sudo apt install -y mosh)"
+                    fi
+                    """.trimIndent()
+                ManagedServiceKind.SCREEN ->
+                    "echo 'Open Remote Screen from host menu to deploy the companion service'"
+            }
+        return runRemote(host, repository, cmd, timeoutMs = 120_000)
+    }
+
     suspend fun uninstall(
         host: Host,
         repository: HostRepository,
@@ -152,14 +196,16 @@ object HostServicesManager {
                       UID_NUM=${'$'}(id -u)
                       launchctl bootout gui/${'$'}UID_NUM/dev.termish.screen-service 2>/dev/null || true
                       rm -f "${'$'}HOME/Library/LaunchAgents/dev.termish.screen-service.plist"
+                      rm -rf "${'$'}HOME/Library/Application Support/termish/Termish Helper.app"
                       rm -rf "${'$'}HOME/Applications/Termish Helper.app"
                     else
                       systemctl --user disable --now termish-screen.service 2>/dev/null || true
                       rm -f "${'$'}HOME/.config/systemd/user/termish-screen.service"
                       systemctl --user daemon-reload 2>/dev/null || true
+                      rm -f "${'$'}HOME/.local/bin/termish-screen"
                     fi
                     pkill -f 'termish-screen|Termish Helper|relay\.py' 2>/dev/null || true
-                    rm -rf "${'$'}HOME/.termish-screen" "${'$'}HOME/.termish-screen.conf"
+                    rm -rf "${'$'}HOME/.termish-screen" "${'$'}HOME/.termish-screen.conf" "${'$'}HOME/.termish-screen.version" "${'$'}HOME/.termish-screen.token"
                     echo OK
                     """.trimIndent()
                 ManagedServiceKind.HERDR ->

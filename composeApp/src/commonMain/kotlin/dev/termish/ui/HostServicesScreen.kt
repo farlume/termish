@@ -146,6 +146,17 @@ fun HostServicesScreen(
                             info = snap.herdr,
                             showRunning = false,
                             busy = busy,
+                            onInstall = {
+                                scope.launch {
+                                    busy = true
+                                    HostServicesManager
+                                        .install(host, repository, ManagedServiceKind.HERDR)
+                                        .onSuccess { out -> snackbar.showSnackbar(out.trim().take(120).ifEmpty { "OK" }) }
+                                        .onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
+                                    busy = false
+                                    refresh()
+                                }
+                            },
                             onRestart = null,
                             onUninstall = { pendingUninstall = ManagedServiceKind.HERDR },
                         )
@@ -155,6 +166,17 @@ fun HostServicesScreen(
                             info = snap.mosh,
                             showRunning = false,
                             busy = busy,
+                            onInstall = {
+                                scope.launch {
+                                    busy = true
+                                    HostServicesManager
+                                        .install(host, repository, ManagedServiceKind.MOSH)
+                                        .onSuccess { out -> snackbar.showSnackbar(out.trim().take(120).ifEmpty { "OK" }) }
+                                        .onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
+                                    busy = false
+                                    refresh()
+                                }
+                            },
                             onRestart = null,
                             onUninstall = { pendingUninstall = ManagedServiceKind.MOSH },
                         )
@@ -208,6 +230,7 @@ private fun ServiceCard(
     info: RemoteServiceInfo,
     showRunning: Boolean,
     busy: Boolean,
+    onInstall: (() -> Unit)? = null,
     onRestart: (() -> Unit)?,
     onUninstall: () -> Unit,
 ) {
@@ -275,6 +298,11 @@ private fun ServiceCard(
                     OutlinedButton(enabled = !busy, onClick = onUninstall) {
                         Text("卸载", color = MaterialTheme.colorScheme.error)
                     }
+                }
+            } else if (onInstall != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(enabled = !busy, onClick = onInstall) {
+                    Text("安装")
                 }
             }
         }

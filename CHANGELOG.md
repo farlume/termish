@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.26] - 2026-12-04
+
+### 新增与修复
+
+- **外接物理键鼠完整透传**：远程画面支持外接鼠标/触摸板未按键悬停移动（60Hz 节流）与物理滚轮透传，外接物理键盘支持 `Cmd/Ctrl/Alt/Shift` 组合键与 `Esc/Tab/Enter/方向键/Delete` 直透（普通字符继续走 IME 中文输入法）
+- **主机服务管理一键安装与路径修复**：修复 macOS 远程画面服务真实路径（`~/Library/Application Support/termish/Termish Helper.app` 与 `~/.termish-screen.version`）探测显示「未安装」的问题，并为未安装的 Herdr / Mosh 增加一键安装按钮
+- **工程稳定性**：`AppStrings` 改为普通类移除 `copy$default` 合成参数，消除 JVM 255 构造参数上限风险
+
 ## [1.8.25] - 2026-12-04
 
 ### 修复
@@ -841,7 +849,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.25...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.26...HEAD
+[1.8.26]: https://github.com/farlume/termish/compare/v1.8.25...v1.8.26
 [1.8.25]: https://github.com/farlume/termish/compare/v1.8.24...v1.8.25
 [1.8.24]: https://github.com/farlume/termish/compare/v1.8.23...v1.8.24
 [1.8.23]: https://github.com/farlume/termish/compare/v1.8.22...v1.8.23

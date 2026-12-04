@@ -13,7 +13,7 @@ import androidx.compose.ui.text.intl.Locale
  * [LocalAppStrings] 读取。
  */
 @Immutable
-data class AppStrings(
+class AppStrings(
     // 底栏
     val appTabHosts: String,
     val appTabConnections: String,

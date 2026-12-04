@@ -87,9 +87,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -449,6 +455,53 @@ fun ScreenContent(
                     Modifier
                         .fillMaxHeight()
                         .width(with(density) { visibleVideoWidthPx.toDp() })
+                        // 外接物理鼠标/触摸板：未按键悬停移动（Hover）与物理滚轮（Scroll）透传
+                        .pointerInput(state, state.controlMode, videoViewportSize) {
+                            if (!state.controlMode) return@pointerInput
+                            var lastHoverSentAt = 0L
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val sender = state.controlSender ?: continue
+                                    val ch = event.changes.firstOrNull() ?: continue
+                                    when (event.type) {
+                                        PointerEventType.Move -> {
+                                            if (ch.type == PointerType.Mouse && event.changes.none { it.pressed }) {
+                                                val now = ch.uptimeMillis
+                                                if (now - lastHoverSentAt >= 16L) {
+                                                    lastHoverSentAt = now
+                                                    val norm = toScreenNorm(ch.position, state)
+                                                    state.cursorX = norm.first
+                                                    state.cursorY = norm.second
+                                                    sender(ScreenControlPacket.TYPE_MOVE, norm.first, norm.second, 0)
+                                                }
+                                            }
+                                        }
+                                        PointerEventType.Scroll -> {
+                                            val dy = ch.scrollDelta.y
+                                            if (dy != 0f) {
+                                                val delta =
+                                                    (-dy * 3f).toInt().let {
+                                                        if (it == 0) {
+                                                            if (dy > 0f) {
+                                                                -1
+                                                            } else {
+                                                                1
+                                                            }
+                                                        } else {
+                                                            it
+                                                        }
+                                                    }
+                                                val norm = toScreenNorm(ch.position, state)
+                                                sender(ScreenControlPacket.TYPE_SCROLL, norm.first, norm.second, delta)
+                                                ch.consume()
+                                            }
+                                        }
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        }
                         // ⚠️ key 必须同时包含 state 实例与 controlMode：切画质会重建
                         // ScreenSession/ScreenUiState。如果手势协程不重启，它会继续
                         // 捕获旧 state，把触摸发到已关闭的 controlSender；虚拟鼠标
@@ -1494,8 +1547,16 @@ fun ScreenContent(
                             // 不触发（Mac 输入框删不动——用户反馈）。IME 的
                             // KEYCODE_DEL 走 KeyEvent 通道，捕获直接转发
                             .onPreviewKeyEvent { event: KeyEvent ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace) {
-                                    keySenderLocal?.invoke(ScreenControlPacket.KeyCode.BACKSPACE, 0, "")
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                var mods = 0
+                                if (event.isMetaPressed) mods = mods or ScreenControlPacket.MOD_COMMAND
+                                if (event.isCtrlPressed) mods = mods or ScreenControlPacket.MOD_CONTROL
+                                if (event.isAltPressed) mods = mods or ScreenControlPacket.MOD_OPTION
+                                if (event.isShiftPressed) mods = mods or ScreenControlPacket.MOD_SHIFT
+                                val nonShiftMods = mods and ScreenControlPacket.MOD_SHIFT.inv()
+                                val mapped = mapPhysicalKeyToMacKeyCode(event.key, hasNonShiftMod = nonShiftMods != 0)
+                                if (mapped != null) {
+                                    keySenderLocal?.invoke(mapped, mods, "")
                                     true
                                 } else {
                                     false
@@ -2236,6 +2297,75 @@ fun ScreenPiP(
         }
     }
 }
+
+/**
+ * 将外接物理键盘的特殊键与带修饰键（Cmd/Ctrl/Alt）组合键映射为 macOS 虚拟键码。
+ * 普通无修饰字符返回 null，继续走 BasicTextField IME 通道以保留中文输入法。
+ */
+private fun mapPhysicalKeyToMacKeyCode(
+    key: Key,
+    hasNonShiftMod: Boolean,
+): Int? =
+    when (key) {
+        Key.Backspace -> ScreenControlPacket.KeyCode.BACKSPACE
+        Key.Escape -> 53
+        Key.Tab -> ScreenControlPacket.KeyCode.TAB
+        Key.Enter, Key.NumPadEnter -> ScreenControlPacket.KeyCode.RETURN
+        Key.DirectionUp -> ScreenControlPacket.KeyCode.UP
+        Key.DirectionDown -> ScreenControlPacket.KeyCode.DOWN
+        Key.DirectionLeft -> ScreenControlPacket.KeyCode.LEFT
+        Key.DirectionRight -> ScreenControlPacket.KeyCode.RIGHT
+        Key.Delete -> 117
+        else ->
+            if (!hasNonShiftMod) {
+                null
+            } else {
+                when (key) {
+                    Key.Spacebar -> 49
+                    Key.A -> 0
+                    Key.S -> 1
+                    Key.D -> 2
+                    Key.F -> 3
+                    Key.H -> 4
+                    Key.G -> 5
+                    Key.Z -> 6
+                    Key.X -> 7
+                    Key.C -> 8
+                    Key.V -> 9
+                    Key.B -> 11
+                    Key.Q -> 12
+                    Key.W -> 13
+                    Key.E -> 14
+                    Key.R -> 15
+                    Key.Y -> 16
+                    Key.T -> 17
+                    Key.One -> 18
+                    Key.Two -> 19
+                    Key.Three -> 20
+                    Key.Four -> 21
+                    Key.Six -> 22
+                    Key.Five -> 23
+                    Key.Equals -> 24
+                    Key.Nine -> 25
+                    Key.Seven -> 26
+                    Key.Minus -> 27
+                    Key.Eight -> 28
+                    Key.Zero -> 29
+                    Key.RightBracket -> 30
+                    Key.O -> 31
+                    Key.U -> 32
+                    Key.LeftBracket -> 33
+                    Key.I -> 34
+                    Key.P -> 35
+                    Key.L -> 37
+                    Key.J -> 38
+                    Key.K -> 40
+                    Key.N -> 45
+                    Key.M -> 46
+                    else -> null
+                }
+            }
+    }
 
 @Composable
 private fun CapsuleActionButton(
