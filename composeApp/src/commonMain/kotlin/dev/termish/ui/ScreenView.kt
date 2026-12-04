@@ -478,6 +478,7 @@ fun ScreenContent(
                                         ripple = RippleFx(down.position.x, down.position.y, rippleSeq++)
                                     }
                                     var lastPos = down.position
+                                    var lastMoveSentAt = 0L
                                     var prevCentroid = Offset.Zero
                                     var scrollAccum = 0f
                                     var scrolled = false
@@ -580,13 +581,17 @@ fun ScreenContent(
                                             if (moved) {
                                                 state.cursorX = (state.cursorX + (d.x / w) * 1.25f).coerceIn(0f, 1f)
                                                 state.cursorY = (state.cursorY + (d.y / h) * 1.25f).coerceIn(0f, 1f)
-                                                val type =
-                                                    if (dragging) {
-                                                        ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG
-                                                    } else {
-                                                        ScreenControlPacket.TYPE_MOVE
-                                                    }
-                                                sender?.invoke(type, state.cursorX, state.cursorY, 0)
+                                                val now = ch.uptimeMillis
+                                                if (now - lastMoveSentAt >= 16L) {
+                                                    lastMoveSentAt = now
+                                                    val type =
+                                                        if (dragging) {
+                                                            ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG
+                                                        } else {
+                                                            ScreenControlPacket.TYPE_MOVE
+                                                        }
+                                                    sender?.invoke(type, state.cursorX, state.cursorY, 0)
+                                                }
                                             }
                                             lastPos = p
                                             event.changes.forEach { it.consume() }
@@ -612,6 +617,7 @@ fun ScreenContent(
                                     var moved = false
                                     var dragging = false
                                     var lastPos = down.position
+                                    var lastDragSentAt = 0L
                                     var lastN = toScreenNorm(down.position, state)
                                     // 双指手势状态：捏合距离（本地缩放）+ 质心垂直位移（滚轮）
                                     var prevDist = -1f
@@ -691,17 +697,28 @@ fun ScreenContent(
                                             val ch = pressed[0]
                                             val p = ch.position
                                             val d = p - lastPos
-                                            if (!moved && d.getDistance() > slop) {
-                                                moved = true
-                                                if (!everMulti && ch.uptimeMillis - downTime >= 350L) {
+                                            val totalDist = (p - down.position).getDistance()
+                                            if (!moved && !dragging) {
+                                                if (!everMulti && ch.uptimeMillis - downTime >= 280L && totalDist <= slop * 1.5f) {
                                                     dragging = true
+                                                    moved = true
+                                                    lastN = toScreenNorm(p, state)
+                                                    lastDragSentAt = ch.uptimeMillis
                                                     sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, lastN.first, lastN.second, 0)
+                                                    ripple = RippleFx(p.x, p.y, rippleSeq++)
+                                                    lastPos = p
+                                                } else if (totalDist > slop) {
+                                                    moved = true
+                                                    lastPos = p
                                                 }
-                                                lastPos = p
                                             }
                                             if (dragging) {
                                                 lastN = toScreenNorm(p, state)
-                                                sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG, lastN.first, lastN.second, 0)
+                                                val now = ch.uptimeMillis
+                                                if (now - lastDragSentAt >= 16L) {
+                                                    lastDragSentAt = now
+                                                    sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG, lastN.first, lastN.second, 0)
+                                                }
                                                 lastPos = p
                                                 event.changes.forEach { it.consume() }
                                             } else if (moved) {

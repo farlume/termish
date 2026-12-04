@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.24] - 2026-12-04
+
+### 优化
+
+- **远程画面拖拽丝滑度优化**：为触控板与直触模式的指针移动/拖拽增加 60Hz（16ms）发送节流，消除高刷触屏采样导致的远端事件堆积卡顿
+- **直触长按容差优化**：长按拖动触发缩短至 280ms、放宽微颤抖动容差并在抓起时给出涟漪反馈
+
 ## [1.8.23] - 2026-12-04
 
 ### 新增与修复
@@ -828,7 +835,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.23...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.24...HEAD
+[1.8.24]: https://github.com/farlume/termish/compare/v1.8.23...v1.8.24
 [1.8.23]: https://github.com/farlume/termish/compare/v1.8.22...v1.8.23
 [1.8.22]: https://github.com/farlume/termish/compare/v1.8.21...v1.8.22
 [1.8.21]: https://github.com/farlume/termish/compare/v1.8.20...v1.8.21
