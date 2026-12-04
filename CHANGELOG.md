@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.27] - 2026-12-04
+
+### 新增
+
+- **远程画面 HEVC (H.265) 硬件编码与自动解码**：Rust `screenService` 支持 `codec=hevc`（macOS VideoToolbox H.265 硬件编码），Android 播放器自动识别 H.264/HEVC 帧并无缝切换 `video/hevc` 硬解；远程控制中心新增 `H.265` 开关一键切换
+
 ## [1.8.26] - 2026-12-04
 
 ### 新增与修复
@@ -849,7 +855,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.26...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.27...HEAD
+[1.8.27]: https://github.com/farlume/termish/compare/v1.8.26...v1.8.27
 [1.8.26]: https://github.com/farlume/termish/compare/v1.8.25...v1.8.26
 [1.8.25]: https://github.com/farlume/termish/compare/v1.8.24...v1.8.25
 [1.8.24]: https://github.com/farlume/termish/compare/v1.8.23...v1.8.24

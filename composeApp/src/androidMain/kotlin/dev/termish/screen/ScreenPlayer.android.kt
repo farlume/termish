@@ -101,6 +101,7 @@ class ScreenDecoder(
 ) {
     companion object {
         private const val MIME = "video/avc"
+        private const val MIME_HEVC = "video/hevc"
         private const val QUEUE_CAPACITY = 4
         private const val TIMEOUT_US = 10_000L
     }
@@ -241,20 +242,27 @@ class ScreenDecoder(
             sps: ByteArray?,
             pps: ByteArray?,
             dims: Pair<Int, Int>?,
+            hevc: Boolean = false,
         ): Boolean {
+            val mime = if (hevc) MIME_HEVC else MIME
             val selection =
                 try {
-                    createDecoder()
+                    if (hevc) {
+                        val c = MediaCodec.createDecoderByType(MIME_HEVC)
+                        DecoderSelection(c, c.name, lowLatency = false)
+                    } else {
+                        createDecoder()
+                    }
                 } catch (e: Exception) {
-                    TermLog.w("screen") { "decoder creation failed: $e" }
+                    TermLog.w("screen") { "decoder creation failed ($mime): $e" }
                     onError(ScreenPlayerFailure.Initialization(e.message))
                     running = false
                     return false
                 }
             val fmt =
-                MediaFormat.createVideoFormat(MIME, dims?.first ?: 1920, dims?.second ?: 1080).apply {
+                MediaFormat.createVideoFormat(mime, dims?.first ?: 1920, dims?.second ?: 1080).apply {
                     if (sps != null) setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(sps))
-                    if (pps != null) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(pps))
+                    if (!hevc && pps != null) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(pps))
                     // 仅在 codec 明确声明支持时开启，避免部分厂商实现接受键值后
                     // 进入异常缓冲策略。
                     if (selection.lowLatency) {
@@ -316,42 +324,60 @@ class ScreenDecoder(
                 }
 
                 val frame = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                val ps = H264Stream.extractParameterSets(frame)
-                val dims = ps.sps?.let { H264Stream.parseSpsDimensions(it) }
-
-                if (ps.sps != null && ps.pps != null) {
-                    // 带完整参数集的关键帧：缓存 + 首次 configure / 分辨率变化重配
-                    cachedSps = ps.sps
-                    cachedPps = ps.pps
-                    cachedDims = dims
-                    if (codec != null && dims != null && dims != lastDims) {
-                        TermLog.i("screen") { "SPS 变化 $lastDims → $dims，重配解码器" }
-                        releaseCodec()
-                    }
-                    if (codec == null) {
-                        val surface = currentSurface() ?: continue // 等 UI surface
-                        boundSurface = surface
-                        if (!configureCodec(surface, ps.sps, ps.pps, dims)) {
-                            if (running) continue else return
+                val isHevcFrame = HevcStream.looksLikeHevc(frame)
+                if (isHevcFrame) {
+                    val hps = HevcStream.extractParameterSets(frame)
+                    if (hps.ready) {
+                        val csd0 = hps.toCsd0()
+                        cachedSps = csd0
+                        cachedPps = null
+                        if (codec == null) {
+                            val surface = currentSurface() ?: continue
+                            boundSurface = surface
+                            if (!configureCodec(surface, csd0, null, cachedDims, hevc = true)) {
+                                if (running) continue else return
+                            }
+                            needIdr = false
                         }
-                        needIdr = false // 当前帧即 IDR，直接可喂
                     }
                 } else {
-                    if (codec == null && cachedSps != null && cachedPps != null) {
-                        // 换面重建（缓存路径）：不依赖远端在关键帧重复 SPS/PPS，
-                        // 用缓存参数集立即 configure，等下一个 IDR（≤0.5s）出画面
-                        val surface = currentSurface() ?: continue // 等 UI surface
-                        boundSurface = surface
-                        TermLog.i("screen") { "surface 变化后用缓存参数集重建解码器" }
-                        if (!configureCodec(surface, cachedSps, cachedPps, cachedDims)) {
-                            if (running) continue else return
+                    val ps = H264Stream.extractParameterSets(frame)
+                    val dims = ps.sps?.let { H264Stream.parseSpsDimensions(it) }
+
+                    if (ps.sps != null && ps.pps != null) {
+                        // 带完整参数集的关键帧：缓存 + 首次 configure / 分辨率变化重配
+                        cachedSps = ps.sps
+                        cachedPps = ps.pps
+                        cachedDims = dims
+                        if (codec != null && dims != null && dims != lastDims) {
+                            TermLog.i("screen") { "SPS 变化 $lastDims → $dims，重配解码器" }
+                            releaseCodec()
                         }
-                        needIdr = true
+                        if (codec == null) {
+                            val surface = currentSurface() ?: continue // 等 UI surface
+                            boundSurface = surface
+                            if (!configureCodec(surface, ps.sps, ps.pps, dims)) {
+                                if (running) continue else return
+                            }
+                            needIdr = false // 当前帧即 IDR，直接可喂
+                        }
+                    } else {
+                        if (codec == null && cachedSps != null && cachedPps != null) {
+                            // 换面重建（缓存路径）：不依赖远端在关键帧重复 SPS/PPS，
+                            // 用缓存参数集立即 configure，等下一个 IDR（≤0.5s）出画面
+                            val surface = currentSurface() ?: continue // 等 UI surface
+                            boundSurface = surface
+                            TermLog.i("screen") { "surface 变化后用缓存参数集重建解码器" }
+                            if (!configureCodec(surface, cachedSps, cachedPps, cachedDims)) {
+                                if (running) continue else return
+                            }
+                            needIdr = true
+                        }
                     }
                 }
 
                 val c = codec ?: continue // 无解码器（无参数集且无缓存）：等关键帧
-                if (needIdr && !H264Stream.containsIdr(frame)) {
+                if (needIdr && !H264Stream.containsIdr(frame) && !HevcStream.containsIdr(frame)) {
                     // 起播前丢弃非 IDR：P 帧不能作为新解码器的起播帧
                     if (!renderOutputs(c, boundSurface)) {
                         releaseCodec()

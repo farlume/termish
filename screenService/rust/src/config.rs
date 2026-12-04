@@ -177,6 +177,8 @@ pub struct StreamSettings {
     pub display: u32,
     /// High-sharpness text mode: higher bitrate budget + shorter GOP for crisp IDE/terminal text.
     pub sharp_text: bool,
+    /// Prefer HEVC (H.265) encoding when supported by the host encoder.
+    pub hevc: bool,
 }
 
 impl StreamSettings {
@@ -186,6 +188,7 @@ impl StreamSettings {
             scale: "1280:-2".into(),
             display: 1,
             sharp_text: false,
+            hevc: false,
         };
         for line in fs::read_to_string(path).unwrap_or_default().lines() {
             if let Some(value) = line.strip_prefix("fps=") {
@@ -196,6 +199,9 @@ impl StreamSettings {
             }
             if let Some(value) = line.strip_prefix("sharp_text=") {
                 cfg.sharp_text = value == "1" || value.eq_ignore_ascii_case("true");
+            }
+            if let Some(value) = line.strip_prefix("codec=") {
+                cfg.hevc = value.eq_ignore_ascii_case("hevc") || value.eq_ignore_ascii_case("h265");
             }
             if let Some(value) = line.strip_prefix("scale=") {
                 // Filter syntax is deliberately restricted to the mobile presets.
@@ -321,9 +327,14 @@ impl StreamSettings {
         }
         let mut add = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
         if cfg!(target_os = "macos") {
+            let (codec_name, bsf) = if self.hevc {
+                ("hevc_videotoolbox", "dump_extra=freq=keyframe,hevc_metadata=aud=insert")
+            } else {
+                ("h264_videotoolbox", "dump_extra=freq=keyframe,h264_metadata=aud=insert")
+            };
             add(&[
                 "-c:v",
-                "h264_videotoolbox",
+                codec_name,
                 "-realtime",
                 "1",
                 "-b:v",
@@ -337,7 +348,7 @@ impl StreamSettings {
                 "-pix_fmt",
                 "yuv420p",
                 "-bsf:v",
-                "dump_extra=freq=keyframe,h264_metadata=aud=insert",
+                bsf,
             ]);
         } else {
             let crf = if base >= 24 {
@@ -381,7 +392,12 @@ impl StreamSettings {
                 "dump_extra=freq=keyframe",
             ]);
         }
-        add(&["-f", "h264", "-"]);
+        let out_fmt = if self.hevc && cfg!(target_os = "macos") {
+            "hevc"
+        } else {
+            "h264"
+        };
+        add(&["-f", out_fmt, "-"]);
         args
     }
 
@@ -449,6 +465,7 @@ mod tests {
             scale: "2560:-2".into(),
             display: 1,
             sharp_text: false,
+            hevc: false,
         };
         let args = cfg.args(75);
         assert!(args.contains(&"36000k".into()));
@@ -459,6 +476,7 @@ mod tests {
             scale: "1280:-2".into(),
             display: 2,
             sharp_text: true,
+            hevc: true,
         };
         let sharp_args = sharp.args(100);
         assert!(sharp_args.contains(&"8400k".into()));

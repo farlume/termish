@@ -56,6 +56,9 @@ class ScreenUiState {
     /** 高锐度文字模式（提高码率上限 + 缩短关键帧间隔）。 */
     var sharpText by mutableStateOf(false)
 
+    /** 优先使用 HEVC (H.265) 编码推流（需宿主机与解码器均支持，默认关闭）。 */
+    var preferHevc by mutableStateOf(false)
+
     /** 解码能力探测的帧率上限（0 = 未知；档位菜单据此隐藏超出项）。 */
     var decoderMaxFps by mutableStateOf(0)
 

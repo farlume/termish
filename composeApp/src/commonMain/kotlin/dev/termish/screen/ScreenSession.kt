@@ -780,8 +780,11 @@ class ScreenSession internal constructor(
         val s = ssh ?: return false
         val display = uiState.displayIndex.coerceIn(1, 8)
         val sharp = if (uiState.sharpText) 1 else 0
+        val codec = if (uiState.preferHevc) "hevc" else "h264"
         // scale 为受控常量（如 1280:-2，无引号字符），安全直接拼接
-        val cmd = "printf 'fps=%d\\nscale=%s\\ndisplay=%d\\nsharp_text=%d\\n' $fps '$scale' $display $sharp > ~/.termish-screen.conf"
+        val cmd =
+            "printf 'fps=%d\\nscale=%s\\ndisplay=%d\\nsharp_text=%d\\ncodec=%s\\n' " +
+                "$fps '$scale' $display $sharp '$codec' > ~/.termish-screen.conf"
         return withContext(ioDispatcher()) { s.runCommand(cmd, 5_000) != null }
     }
 

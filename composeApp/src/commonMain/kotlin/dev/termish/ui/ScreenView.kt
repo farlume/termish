@@ -1287,6 +1287,10 @@ fun ScreenContent(
                             state.sharpText = !state.sharpText
                             onStreamConfigChange(state.streamFps, currentScale)
                         }
+                        ControlCenterTile(Icons.Filled.Hd, "H.265", state.preferHevc) {
+                            state.preferHevc = !state.preferHevc
+                            onStreamConfigChange(state.streamFps, currentScale)
+                        }
                         ControlCenterTile(Icons.Filled.KeyboardCommandKey, "快捷键", shortcutGridOpen) {
                             controlCenterOpen = false
                             closeVirtualMouse()
