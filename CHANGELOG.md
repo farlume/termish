@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.21] - 2026-12-04
+
+### 优化
+
+- **远程画面极简悬浮交互**：移除全屏顶部遮挡条，改为右下角半透明悬浮胶囊（虚拟鼠标 / 键盘 / 触控板 / 更多），不再遮挡 macOS 顶部菜单栏
+- **远程控制中心卡片**：点击胶囊 `⋮` 弹出半透明控制中心，分「快捷操作」（发送文件 / 调度中心 / 剪贴板 / 切屏）与「远程设置」（操作模式 / 高锐度 / 快捷键 / 画质）两区网格收纳
+- **底部统一输入面板 & Mac 快捷键网格**：支持「系统键盘 / 快捷键」Tab 切换与右侧方向键，提供 15 键带中文说明的 Mac 常用组合键网格一键直发
+
 ## [1.8.20] - 2026-12-04
 
 ### 新增
@@ -805,7 +813,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.20...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.21...HEAD
+[1.8.21]: https://github.com/farlume/termish/compare/v1.8.20...v1.8.21
 [1.8.20]: https://github.com/farlume/termish/compare/v1.8.19...v1.8.20
 [1.8.19]: https://github.com/farlume/termish/compare/v1.8.18...v1.8.19
 [1.8.18]: https://github.com/farlume/termish/compare/v1.8.17...v1.8.18

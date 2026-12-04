@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -193,6 +194,8 @@ fun ScreenContent(
     // 布局：画面(weight 1f) + 工具栏 + 隐藏输入框——imePadding 把工具栏
     // 顶到键盘上方，工具栏顶部 = 画面底部（用户要求：不覆盖画面）
     var keyboardOpen by remember { mutableStateOf(false) }
+    var shortcutGridOpen by remember { mutableStateOf(false) }
+    var controlCenterOpen by remember { mutableStateOf(false) }
     val keyFocus = remember { FocusRequester() }
     // 键盘完全展开时的高度（固定值）：收起动画期间 Spacer 不渐变，
     // 视频不随动画下移再跳回（用户反馈：先下来再上去）
@@ -1032,208 +1035,199 @@ fun ScreenContent(
             // 全屏头部栏：与终端页 tab 栏同款（半透明黑底 + 返回 IconButton + 主机名 +
             // 帧率角标），返回按钮不再裸露贴顶（用户反馈：应与终端页返回按钮同高度，
             // 全屏应有头部）。⚠️ 最后声明（最顶层）：视频面/错误态都是 fillMaxSize
-            // 覆盖层，先声明会被盖住（v1.4.0 回归：看不到也点不到）。
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .zIndex(100f)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                    // 内容下移到状态栏高度（背景铺满顶部）：返回按钮与终端页 tab 栏同高度
-                    .padding(top = with(density) { statusBarInsetTop.toDp() }),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { (onClose ?: onBack)() }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = if (onClose != null) s.screen.collapse else s.screen.back,
-                        tint = Color.White.copy(alpha = 0.9f),
-                    )
+            // ---- OPPO Pad 风格：顶部零遮挡 + 右下角半透明悬浮胶囊 + 控制中心卡片 ----
+            val currentScale =
+                when (state.streamQuality) {
+                    0 -> "854:-2"
+                    1 -> "1280:-2"
+                    2 -> "1920:-2"
+                    else -> "native"
                 }
-                // 主机名（tab 栏同款标题位置）
-                Text(
-                    host.name.ifBlank { host.hostname },
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 4.dp),
-                )
-                // 模式切换：默认操作模式（触摸→鼠标 + 键盘），可切纯观看（无键盘）
-                Text(
-                    if (state.controlMode) s.screen.controlActive else s.screen.viewMode,
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (state.controlMode) Color(0xFF2563EB).copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.45f),
-                            ).padding(horizontal = 8.dp, vertical = 5.dp)
-                            .clickable {
-                                // ⚠️ 不重置本地缩放：用户放大后切操作模式应保持放大
-                                // 状态（之前强制 zoom=1，用户反馈「一开始就是放大的，
-                                // 点操作又变小了」）
-                                state.controlMode = !state.controlMode
-                            },
-                )
-                if (state.controlMode) {
-                    Text(
-                        text = if (state.touchpadMode) "Trackpad" else "Touch",
-                        color = Color.White.copy(alpha = 0.9f),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier =
-                            Modifier
-                                .padding(start = 4.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (state.touchpadMode) Color(0xFF0EA5E9).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f),
-                                ).padding(horizontal = 8.dp, vertical = 5.dp)
-                                .clickable { state.touchpadMode = !state.touchpadMode },
-                    )
-                }
-                val currentScale =
-                    when (state.streamQuality) {
-                        0 -> "854:-2"
-                        1 -> "1280:-2"
-                        2 -> "1920:-2"
-                        else -> "native"
-                    }
-                Text(
-                    text = "D${state.displayIndex}",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier =
-                        Modifier
-                            .padding(start = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .padding(horizontal = 7.dp, vertical = 5.dp)
-                            .clickable {
-                                state.displayIndex = if (state.displayIndex >= 3) 1 else state.displayIndex + 1
-                                onStreamConfigChange(state.streamFps, currentScale)
-                            },
-                )
-                Text(
-                    text = "HD+",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier =
-                        Modifier
-                            .padding(start = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (state.sharpText) Color(0xFF16A34A).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f),
-                            ).padding(horizontal = 7.dp, vertical = 5.dp)
-                            .clickable {
-                                state.sharpText = !state.sharpText
-                                onStreamConfigChange(state.streamFps, currentScale)
-                            },
-                )
-                Text(
-                    text = "Clip",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier =
-                        Modifier
-                            .padding(start = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .padding(horizontal = 7.dp, vertical = 5.dp)
-                            .clickable {
-                                screenScope.launch {
-                                    val remote = state.clipboardPull?.invoke()
-                                    if (!remote.isNullOrEmpty()) {
-                                        lastPushedClip = remote
-                                        clipboard.setText(
-                                            androidx.compose.ui.text
-                                                .AnnotatedString(remote),
-                                        )
-                                    } else {
-                                        val local = clipboard.getText()?.text.orEmpty()
-                                        if (local.isNotEmpty()) {
-                                            lastPushedClip = local
-                                            state.clipboardPush?.invoke(local)
-                                        }
-                                    }
-                                }
-                            },
-                )
-                Text(
-                    text = "Send",
-                    color = Color.White.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier =
-                        Modifier
-                            .padding(start = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .padding(horizontal = 7.dp, vertical = 5.dp)
-                            .clickable { desktopFilePicker() },
-                )
-                // 帧率/画质切换按钮（右上角）：点击弹菜单选档位，
-                // 生效方式 = 写远端 relay 配置 + 重建推流会话
-                StreamQualitySwitcher(
-                    fps = state.streamFps,
-                    quality = state.streamQuality,
-                    videoDims = state.player?.videoDims?.value,
-                    maxFps = state.decoderMaxFps,
-                    deliveredFps = state.fps,
-                    bitrateKbps = state.bitrateKbps,
-                    jitterMillis = state.jitterMillis,
-                    droppedPermille = state.droppedPermille,
-                    onSelect = onStreamConfigChange,
-                    onFpsIndex = { state.streamFps = it },
-                    onQualityIndex = { state.streamQuality = it },
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
 
-            // 键盘按钮（画面右下角，操作模式 + 键盘收起时显示）：点击弹系统键盘 + 工具栏。
-            // navigationBarsPadding：避开屏幕底部导航栏（手势条）遮挡。
-            // 观看模式无键盘（纯看）
-            if (!keyboardOpen && state.controlMode) {
+            if (controlCenterOpen) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(90f)
+                        .clickable(
+                            interactionSource =
+                                remember {
+                                    androidx.compose.foundation.interaction
+                                        .MutableInteractionSource()
+                                },
+                            indication = null,
+                        ) { controlCenterOpen = false },
+                )
                 Column(
                     Modifier
                         .align(Alignment.BottomEnd)
+                        .zIndex(100f)
                         .navigationBarsPadding()
-                        .padding(ScreenControlDimens.FloatingMargin),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(end = 16.dp, bottom = 76.dp)
+                        .width(304.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF222226).copy(alpha = 0.94f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!virtualMouseOpen) {
-                        VirtualMouseButton(
-                            contentDescription = s.screen.virtualMouse,
-                            onClick = {
-                                virtualMouseOpen = true
-                                rightControlAreaPx = 0f
-                                TermLog.i("screen") { "virtual mouse opened" }
-                            },
-                        )
-                        Spacer(Modifier.height(ScreenControlDimens.FloatingSpacing))
-                    }
-                    Box(
-                        Modifier
-                            .size(ScreenControlDimens.FloatingButton)
-                            .clip(RoundedCornerShape(ScreenControlDimens.FloatingButton))
-                            .background(ScreenControlTokens.FloatingBackground)
-                            .clickable {
-                                closeVirtualMouse()
-                                keyboardOpen = true
-                            },
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        IconButton(
+                            onClick = {
+                                controlCenterOpen = false
+                                (onClose ?: onBack)()
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = if (onClose != null) s.screen.collapse else s.screen.back,
+                                tint = Color.White,
+                            )
+                        }
                         Text(
-                            "⌨",
-                            color = Color.White,
-                            fontSize = 20.sp,
+                            host.name.ifBlank { host.hostname },
+                            color = Color.White.copy(alpha = 0.9f),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         )
+                        Text(
+                            s.screen.reconnect,
+                            color = Color(0xFF60A5FA),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        controlCenterOpen = false
+                                        onReconnect()
+                                    }.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    Text(
+                        "快捷操作",
+                        color = Color.White.copy(alpha = 0.55f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        ControlCenterTile("📤", "发送文件", false) {
+                            controlCenterOpen = false
+                            desktopFilePicker()
+                        }
+                        ControlCenterTile("⊞", "调度中心", false) {
+                            controlCenterOpen = false
+                            state.keySender?.invoke(ScreenControlPacket.KeyCode.UP, ScreenControlPacket.MOD_CONTROL, "")
+                        }
+                        ControlCenterTile("📋", "剪贴板", false) {
+                            screenScope.launch {
+                                val remote = state.clipboardPull?.invoke()
+                                if (!remote.isNullOrEmpty()) {
+                                    lastPushedClip = remote
+                                    clipboard.setText(
+                                        androidx.compose.ui.text
+                                            .AnnotatedString(remote),
+                                    )
+                                } else {
+                                    val local = clipboard.getText()?.text.orEmpty()
+                                    if (local.isNotEmpty()) {
+                                        lastPushedClip = local
+                                        state.clipboardPush?.invoke(local)
+                                    }
+                                }
+                            }
+                            controlCenterOpen = false
+                        }
+                        ControlCenterTile("🖥", "屏幕 D${state.displayIndex}", state.displayIndex > 1) {
+                            state.displayIndex = if (state.displayIndex >= 3) 1 else state.displayIndex + 1
+                            onStreamConfigChange(state.streamFps, currentScale)
+                        }
+                    }
+
+                    Text(
+                        "远程设置",
+                        color = Color.White.copy(alpha = 0.55f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ControlCenterTile("👆", if (state.controlMode) "操作中" else "纯观看", state.controlMode) {
+                            state.controlMode = !state.controlMode
+                        }
+                        ControlCenterTile("HD", "高锐度", state.sharpText) {
+                            state.sharpText = !state.sharpText
+                            onStreamConfigChange(state.streamFps, currentScale)
+                        }
+                        ControlCenterTile("⌘", "快捷键", shortcutGridOpen) {
+                            controlCenterOpen = false
+                            closeVirtualMouse()
+                            shortcutGridOpen = true
+                            keyboardOpen = true
+                        }
+                        StreamQualitySwitcher(
+                            fps = state.streamFps,
+                            quality = state.streamQuality,
+                            videoDims = state.player?.videoDims?.value,
+                            maxFps = state.decoderMaxFps,
+                            deliveredFps = state.fps,
+                            bitrateKbps = state.bitrateKbps,
+                            jitterMillis = state.jitterMillis,
+                            droppedPermille = state.droppedPermille,
+                            onSelect = onStreamConfigChange,
+                            onFpsIndex = { state.streamFps = it },
+                            onQualityIndex = { state.streamQuality = it },
+                        )
+                    }
+                }
+            }
+
+            // 右下角半透明悬浮胶囊：虚拟鼠标 / 键盘 / 触控板 / 更多
+            if (!keyboardOpen) {
+                Row(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .zIndex(100f)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color(0xFF1E1E22).copy(alpha = 0.82f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CapsuleActionButton("🖱", active = virtualMouseOpen) {
+                        controlCenterOpen = false
+                        if (virtualMouseOpen) {
+                            closeVirtualMouse()
+                        } else {
+                            state.controlMode = true
+                            virtualMouseOpen = true
+                            rightControlAreaPx = 0f
+                        }
+                    }
+                    CapsuleActionButton("⌨", active = keyboardOpen) {
+                        controlCenterOpen = false
+                        closeVirtualMouse()
+                        state.controlMode = true
+                        shortcutGridOpen = false
+                        keyboardOpen = true
+                    }
+                    CapsuleActionButton("▭", active = state.touchpadMode) {
+                        controlCenterOpen = false
+                        state.controlMode = true
+                        state.touchpadMode = !state.touchpadMode
+                    }
+                    CapsuleActionButton("⋮", active = controlCenterOpen) {
+                        controlCenterOpen = !controlCenterOpen
                     }
                 }
             }
@@ -1241,26 +1235,94 @@ fun ScreenContent(
 
         // 远程键盘工具栏（操作模式 + 键盘弹出时显示，在键盘上方；⌨ 固定在最右不随滚动）
         if (keyboardOpen && state.controlMode) {
-            RemoteKeyBar(
-                activeMods = activeMods,
-                capsOn = capsOn,
-                onKeyboardToggle = { keyboardOpen = false },
-                onModToggle = { mod ->
-                    activeMods = if (activeMods and mod != 0) activeMods and mod.inv() else activeMods or mod
-                    // 工具栏键点击会抢走 TextField 焦点：立即归还，否则后续
-                    // 字母输入无处可去（用户反馈：点过工具栏后输入不生效）
-                    keyFocus.requestFocus()
-                },
-                onCapsToggle = {
-                    capsOn = !capsOn
-                    state.keySender?.invoke(ScreenControlPacket.KeyCode.CAPS, 0, "")
-                    keyFocus.requestFocus()
-                },
-                onKey = { keyCode, mods ->
-                    state.keySender?.invoke(keyCode, mods, "")
-                    keyFocus.requestFocus()
-                },
-            )
+            // 底部统一输入面板顶栏：系统键盘 / 快捷键 Tab + 方向键 + 收起
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1A1A1E))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(false to "系统键盘", true to "快捷键").forEach { (isGrid, label) ->
+                    val selected = shortcutGridOpen == isGrid
+                    Text(
+                        text = label,
+                        color = if (selected) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) Color(0xFF2563EB).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    shortcutGridOpen = isGrid
+                                    if (isGrid) {
+                                        keyboardController?.hide()
+                                    } else {
+                                        runCatching { keyFocus.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                listOf(
+                    "▲" to ScreenControlPacket.KeyCode.UP,
+                    "▼" to ScreenControlPacket.KeyCode.DOWN,
+                    "◀" to ScreenControlPacket.KeyCode.LEFT,
+                    "▶" to ScreenControlPacket.KeyCode.RIGHT,
+                ).forEach { (sym, code) ->
+                    Text(
+                        text = sym,
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable { state.keySender?.invoke(code, 0, "") }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+                Text(
+                    text = "∨",
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                keyboardOpen = false
+                                shortcutGridOpen = false
+                                keyboardController?.hide()
+                            }.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            if (shortcutGridOpen) {
+                MacShortcutGrid(
+                    onSend = { code, mods -> state.keySender?.invoke(code, mods, "") },
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                )
+            } else {
+                RemoteKeyBar(
+                    activeMods = activeMods,
+                    capsOn = capsOn,
+                    onKeyboardToggle = { keyboardOpen = false },
+                    onModToggle = { mod ->
+                        activeMods = if (activeMods and mod != 0) activeMods and mod.inv() else activeMods or mod
+                        keyFocus.requestFocus()
+                    },
+                    onCapsToggle = {
+                        capsOn = !capsOn
+                        state.keySender?.invoke(ScreenControlPacket.KeyCode.CAPS, 0, "")
+                        keyFocus.requestFocus()
+                    },
+                    onKey = { keyCode, mods ->
+                        state.keySender?.invoke(keyCode, mods, "")
+                        keyFocus.requestFocus()
+                    },
+                )
+            }
             // 隐藏输入框：获得焦点即弹软键盘；onValueChange 差异 → 文本/删除键。
             // IME 组合（中文拼音）期间不发送，上屏（组合结束）发最终文本
             Box(Modifier.fillMaxWidth().height(1.dp)) {
@@ -2084,6 +2146,145 @@ fun ScreenPiP(
                         close()
                     }
                 drawPath(p, Color.White.copy(alpha = 0.55f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapsuleActionButton(
+    glyph: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.1f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = glyph,
+            color = Color.White,
+            fontSize = 16.sp,
+        )
+    }
+}
+
+@Composable
+private fun ControlCenterTile(
+    glyph: String,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier =
+            Modifier
+                .width(64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(vertical = 4.dp),
+    ) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(glyph, color = Color.White, fontSize = 17.sp)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.82f),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private data class MacShortcutItem(
+    val keys: String,
+    val label: String,
+    val keyCode: Int,
+    val mods: Int,
+)
+
+@Composable
+private fun MacShortcutGrid(
+    onSend: (keyCode: Int, mods: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cmd = ScreenControlPacket.MOD_COMMAND
+    val ctrl = ScreenControlPacket.MOD_CONTROL
+    val rows =
+        remember {
+            listOf(
+                listOf(
+                    MacShortcutItem("Esc", "取消", 53, 0),
+                    MacShortcutItem("⌘+C", "复制", 8, cmd),
+                    MacShortcutItem("⌘+X", "剪切", 7, cmd),
+                    MacShortcutItem("⌘+V", "粘贴", 9, cmd),
+                    MacShortcutItem("⌘+Z", "撤销", 6, cmd),
+                ),
+                listOf(
+                    MacShortcutItem("⌘+S", "保存", 1, cmd),
+                    MacShortcutItem("⌘+F", "搜索", 3, cmd),
+                    MacShortcutItem("⌘+A", "全选", 0, cmd),
+                    MacShortcutItem("⌃+Space", "输入法", 49, ctrl),
+                    MacShortcutItem("⌘+Space", "聚焦", 49, cmd),
+                ),
+                listOf(
+                    MacShortcutItem("⌘+Tab", "切窗口", ScreenControlPacket.KeyCode.TAB, cmd),
+                    MacShortcutItem("⌘+W", "关闭", 13, cmd),
+                    MacShortcutItem("⌘+Q", "退出", 12, cmd),
+                    MacShortcutItem("⌘+N", "新建", 45, cmd),
+                    MacShortcutItem("⌃+↑", "调度中心", ScreenControlPacket.KeyCode.UP, ctrl),
+                ),
+            )
+        }
+    Column(
+        modifier
+            .background(Color(0xFF141418))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rows.forEach { row ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEach { item ->
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF2A2A30))
+                                .clickable { onSend(item.keyCode, item.mods) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = item.keys,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = item.label,
+                            color = Color.White.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
