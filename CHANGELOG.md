@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.32] - 2026-12-04
+
+### 新增
+
+- **多设备配置同步（导出 / 导入）**：设置页新增「配置导出 / 导入」入口，支持一键导出主机列表与快捷命令 JSON（不含密码与私钥），在手机/平板间粘贴即可合并同步
+
 ## [1.8.31] - 2026-12-04
 
 ### 修复与优化
@@ -880,7 +886,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.31...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.32...HEAD
+[1.8.32]: https://github.com/farlume/termish/compare/v1.8.31...v1.8.32
 [1.8.31]: https://github.com/farlume/termish/compare/v1.8.30...v1.8.31
 [1.8.30]: https://github.com/farlume/termish/compare/v1.8.29...v1.8.30
 [1.8.29]: https://github.com/farlume/termish/compare/v1.8.28...v1.8.29

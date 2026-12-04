@@ -34,6 +34,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -122,6 +123,12 @@ fun SettingsScreen(
     var keepalive by remember { mutableStateOf(settings.keepaliveSeconds.toFloat()) }
     var verifyHostKey by remember { mutableStateOf(settings.verifyHostKeyOnFirstUse) }
     var osc52Clipboard by remember { mutableStateOf(settings.osc52Clipboard) }
+    var backupDialogOpen by remember { mutableStateOf(false) }
+    var backupInput by remember { mutableStateOf("") }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+
+    @Suppress("DEPRECATION")
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var language by remember { mutableStateOf(settings.language) }
 
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -187,6 +194,15 @@ fun SettingsScreen(
                     s.settingsSnippets,
                     "",
                 ) { onOpenSub(SettingsSubPage.SNIPPETS) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                SettingsOptionItem(
+                    if (s.hostsConnectSftp == "连接 SFTP") "配置导出 / 导入" else "Export / Import Config",
+                    "",
+                ) {
+                    backupInput = ""
+                    backupStatus = null
+                    backupDialogOpen = true
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 SettingsOptionItem(
                     s.voice.settingsVoice,
@@ -347,6 +363,73 @@ fun SettingsScreen(
             onBack = { onOpenSub(null) },
         )
     }
+    if (backupDialogOpen) {
+        val isZh = s.hostsConnectSftp == "连接 SFTP"
+        AlertDialog(
+            onDismissRequest = { backupDialogOpen = false },
+            title = { Text(if (isZh) "多设备配置同步" else "Sync Config") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (isZh) {
+                            "导出主机列表与快捷命令（不含密码与私钥），可在另一台设备粘贴导入合并。"
+                        } else {
+                            "Export hosts & snippets (without passwords/keys) and paste on another device to merge."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = backupInput,
+                        onValueChange = { backupInput = it },
+                        placeholder = { Text(if (isZh) "粘贴配置 JSON…" else "Paste config JSON…") },
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    backupStatus?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            val exported = repository.exportBackupJson()
+                            clipboard.setText(
+                                androidx.compose.ui.text
+                                    .AnnotatedString(exported),
+                            )
+                            backupStatus = if (isZh) "已复制配置 JSON 到剪贴板" else "Copied config JSON to clipboard"
+                        },
+                    ) {
+                        Text(if (isZh) "复制导出" else "Copy Export")
+                    }
+                    TextButton(
+                        onClick = {
+                            val res = repository.importBackupJson(backupInput)
+                            backupStatus =
+                                res.fold(
+                                    onSuccess = { (h, sn) ->
+                                        if (isZh) "已合并 $h 台主机、$sn 条快捷命令" else "Merged $h hosts, $sn snippets"
+                                    },
+                                    onFailure = {
+                                        if (isZh) "JSON 格式无效" else "Invalid JSON"
+                                    },
+                                )
+                        },
+                    ) {
+                        Text(if (isZh) "导入合并" else "Import")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupDialogOpen = false }) {
+                    Text(s.settingsClose)
+                }
+            },
+        )
+    }
+
     AnimatedVisibility(
         visible = subPage == SettingsSubPage.DIAGNOSTICS,
         enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(animationSpec = tween(240)),

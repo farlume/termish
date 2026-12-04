@@ -154,6 +154,25 @@ class HostRepository(
         settings.putString(snippetsKey, json.encodeToString(listSnippets().filter { it.id != id }))
     }
 
+    @Serializable
+    data class ConfigBackup(
+        val version: Int = 1,
+        val hosts: List<Host> = emptyList(),
+        val snippets: List<Snippet> = emptyList(),
+    )
+
+    /** 导出主机列表与快捷命令 JSON（不含密码/私钥等凭据，适合手机/平板多设备同步）。 */
+    fun exportBackupJson(): String = json.encodeToString(ConfigBackup(hosts = listHosts(), snippets = listSnippets()))
+
+    /** 导入并合并主机列表与快捷命令（按 id 合并，不覆盖已有凭据）。返回 (导入主机数, 导入快捷命令数)。 */
+    fun importBackupJson(raw: String): Result<Pair<Int, Int>> =
+        runCatching {
+            val backup = json.decodeFromString<ConfigBackup>(raw.trim())
+            backup.hosts.forEach { upsertHost(it) }
+            backup.snippets.forEach { upsertSnippet(it) }
+            backup.hosts.size to backup.snippets.size
+        }
+
     // ---------- 设置 ----------
 
     private fun readSettings(): AppSettings {
