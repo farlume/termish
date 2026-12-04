@@ -120,6 +120,16 @@ object HerdrCoreManager {
         return runRemote(host, repository, "$PATH_PREFIX; hc kill '$safe'", timeoutMs = 15_000)
     }
 
+    suspend fun installHerdrCore(
+        host: Host,
+        repository: HostRepository,
+    ): Result<String> {
+        val cmd =
+            "$PATH_PREFIX; curl -fsSL https://releases.herdr.dev/app/install.sh | sh && " +
+                "(command -v hc >/dev/null 2>&1 && echo OK || echo INSTALLED)"
+        return runRemote(host, repository, cmd, timeoutMs = 120_000)
+    }
+
     private suspend fun runRemote(
         host: Host,
         repository: HostRepository,

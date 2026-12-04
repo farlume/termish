@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.34] - 2026-12-05
+
+### 优化
+
+- **Herdr App 改为终端内嵌体验**：移除独立页面跳转，点「Herdr App」直接进入终端页，顶部常驻紧凑状态条（`○ space · tab | switch`），点 `switch` 原地弹出切换浮层秒切 Agent/Space/Tab
+- **一键安装 `herdr-core`**：远端未安装 `hc` 时在 `switch` 浮层内直接提供「一键安装 herdr-core」按钮，装完自动刷新
+
 ## [1.8.33] - 2026-12-05
 
 ### 新增
@@ -892,7 +899,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.33...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.34...HEAD
+[1.8.34]: https://github.com/farlume/termish/compare/v1.8.33...v1.8.34
 [1.8.33]: https://github.com/farlume/termish/compare/v1.8.32...v1.8.33
 [1.8.32]: https://github.com/farlume/termish/compare/v1.8.31...v1.8.32
 [1.8.31]: https://github.com/farlume/termish/compare/v1.8.30...v1.8.31

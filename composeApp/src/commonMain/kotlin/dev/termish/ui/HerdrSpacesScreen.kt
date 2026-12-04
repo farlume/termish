@@ -51,9 +51,59 @@ import dev.termish.data.HostRepository
 import kotlinx.coroutines.launch
 
 /**
- * 原生 Herdr App（herdr-core）Switch 切换器：
- * 复刻 Herdr TUI `switch` 面板的高信息密度分层（agents / spaces + tabs），
- * 1 次点击直接 `hc attach` 进 Termish 原生终端，与 Mac 桌面端 Herdr.app 实时互通。
+ * 终端页顶部常驻的紧凑 Herdr 状态条（对齐 Herdr TUI 顶栏：`○ space · tab | switch`）。
+ */
+@Composable
+fun HerdrInlineStatusBar(
+    title: String,
+    subtitle: String,
+    onSwitch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF10B981)),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        TextButton(onClick = onSwitch) {
+            Text("switch", fontFamily = FontFamily.Monospace)
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+}
+
+/**
+ * 原生 Herdr App（herdr-core）Switch 浮层：
+ * 嵌入在终端页内，点顶栏 `switch` 弹出，1 次点击原地 `hc attach` 切换终端，
+ * 无需退出终端页，与 Mac 桌面端 Herdr.app 实时互通。
  */
 @Composable
 fun HerdrSpacesScreen(
@@ -66,6 +116,7 @@ fun HerdrSpacesScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var loading by remember { mutableStateOf(true) }
+    var installing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var terminals by remember { mutableStateOf<List<HerdrTerminalItem>>(emptyList()) }
     var newDialogCwd by remember { mutableStateOf<String?>(null) }
@@ -111,14 +162,38 @@ fun HerdrSpacesScreen(
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
                 }
                 error != null && terminals.isEmpty() -> {
+                    val missingHc = error?.contains("未安装 herdr-core") == true
                     Column(
                         Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = { refresh() }) {
-                            Text(s.screen.reconnect)
+                        if (installing) {
+                            CircularProgressIndicator(Modifier.size(28.dp))
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (missingHc) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                installing = true
+                                                HerdrCoreManager
+                                                    .installHerdrCore(host, repository)
+                                                    .onSuccess { snackbar.showSnackbar("herdr-core 安装完成") }
+                                                    .onFailure { snackbar.showSnackbar(it.message ?: "安装失败") }
+                                                installing = false
+                                                refresh()
+                                            }
+                                        },
+                                    ) {
+                                        Text("一键安装 herdr-core")
+                                    }
+                                }
+                                OutlinedButton(onClick = { refresh() }) {
+                                    Text(s.screen.reconnect)
+                                }
+                            }
                         }
                     }
                 }
