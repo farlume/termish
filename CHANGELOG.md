@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [1.8.20] - 2026-12-04
+
+### 新增
+
+- **远程画面长按拖动窗口 & 双指右键**：`Touch`（直触）与 `Trackpad`（触控板）模式均支持单指长按 ≥ 350ms 拖拽远端窗口/框选文本，以及双指轻点触发右键
+- **Mac 三指手势**：触控板模式支持三指上滑打开调度中心（Mission Control）、三指左右滑切换桌面（Spaces）
+- **远程画面双向剪贴板同步**：连上远程画面自动推送手机剪贴板至远端，顶栏新增 `Clip` 按钮支持一键拉取远端剪贴板（兼容 macOS `pbcopy`/`pbpaste` 与 Linux `wl-copy`/`xclip`）
+- **全屏画面一键传文件到桌面**：顶栏新增 `Send` 按钮，直接选择手机文件上传至远端 `~/Desktop`（回退 `/tmp`）并自动将远端路径写入剪贴板
+
 ## [1.8.19] - 2026-12-04
 
 ### 新增
@@ -796,7 +805,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.19...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.20...HEAD
+[1.8.20]: https://github.com/farlume/termish/compare/v1.8.19...v1.8.20
 [1.8.19]: https://github.com/farlume/termish/compare/v1.8.18...v1.8.19
 [1.8.18]: https://github.com/farlume/termish/compare/v1.8.17...v1.8.18
 [1.8.17]: https://github.com/farlume/termish/compare/v1.8.16...v1.8.17

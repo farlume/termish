@@ -90,6 +90,15 @@ class ScreenUiState {
     /** 远程键盘发送器：keyCode + 修饰掩码 + 文本（文本非空时优先）。 */
     var keySender: ((keyCode: Int, mods: Int, text: String) -> Unit)? by mutableStateOf(null)
 
+    /** 剪贴板推送到远端（pbcopy / wl-copy / xclip）。 */
+    var clipboardPush: ((String) -> Unit)? by mutableStateOf(null)
+
+    /** 从远端拉取剪贴板文本（pbpaste / wl-paste / xclip）。 */
+    var clipboardPull: (suspend () -> String?)? by mutableStateOf(null)
+
+    /** 将手机文件直传到远端桌面（~/Desktop，回退 /tmp）。 */
+    var uploadToDesktop: ((name: String, readAll: () -> ByteArray, onDone: (String?) -> Unit) -> Unit)? by mutableStateOf(null)
+
     /** 远端缺 ffmpeg（引导安装信号）。 */
     var ffmpegMissing by mutableStateOf(false)
 

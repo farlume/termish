@@ -451,6 +451,22 @@ class ScreenSession internal constructor(
                         tcp.sendRaw(ScreenControlPacket.encodeKey(keyCode, mods))
                     }
                 }
+                uiState.clipboardPush = { text ->
+                    scope.launch(ioDispatcher()) {
+                        pushRemoteClipboard(text)
+                    }
+                }
+                uiState.clipboardPull = {
+                    withContext(ioDispatcher()) {
+                        pullRemoteClipboard()
+                    }
+                }
+                uiState.uploadToDesktop = { name, readAll, onDone ->
+                    scope.launch(ioDispatcher()) {
+                        val path = uploadFileToRemoteDesktop(name, readAll)
+                        withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(path) }
+                    }
+                }
                 TermLog.i("screen") { "SSH direct-tcpip 视频会话已建立 remote=127.0.0.1:$tcpPort" }
             } catch (e: Exception) {
                 // message 可能为 null（如 NetworkOnMainThreadException），必须记全类名 + 堆栈
@@ -717,6 +733,42 @@ class ScreenSession internal constructor(
         }
     }
 
+    private fun pushRemoteClipboard(text: String) {
+        val s = ssh ?: return
+        val b64 = dev.termish.util.base64Encode(text.encodeToByteArray())
+        val cmd =
+            "printf '%s' '$b64' | base64 -d | " +
+                "(command -v pbcopy >/dev/null 2>&1 && pbcopy || " +
+                "command -v wl-copy >/dev/null 2>&1 && wl-copy || " +
+                "command -v xclip >/dev/null 2>&1 && xclip -selection clipboard || true)"
+        runCatching { s.runCommand(cmd, 5_000) }
+    }
+
+    private fun pullRemoteClipboard(): String? {
+        val s = ssh ?: return null
+        val cmd =
+            "(command -v pbpaste >/dev/null 2>&1 && pbpaste || " +
+                "command -v wl-paste >/dev/null 2>&1 && wl-paste -n || " +
+                "command -v xclip >/dev/null 2>&1 && xclip -o -selection clipboard || true)"
+        return runCatching { s.runCommand(cmd, 5_000) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun uploadFileToRemoteDesktop(
+        name: String,
+        readAll: () -> ByteArray,
+    ): String? {
+        val s = ssh ?: return null
+        val bytes = runCatching { readAll() }.getOrNull() ?: return null
+        if (bytes.size > 16 * 1024 * 1024) return null
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "upload.bin" }
+        val b64 = dev.termish.util.base64Encode(bytes)
+        val cmd =
+            "DIR=\"\$HOME/Desktop\"; [ -d \"\$DIR\" ] || DIR=/tmp; " +
+                "TARGET=\"\$DIR/$safeName\"; " +
+                "printf '%s' '$b64' | base64 -d > \"\$TARGET\" && echo \"\$TARGET\""
+        return runCatching { s.runCommand(cmd, 30_000)?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+    }
+
     /**
      * 设置远端推流参数（帧率/分辨率）：SSH 写 relay 配置（~/.termish-screen.conf），
      * 下次重建会话（relay 每连接读取）生效。
@@ -747,6 +799,9 @@ class ScreenSession internal constructor(
         uiState.player = null
         uiState.controlSender = null
         uiState.keySender = null
+        uiState.clipboardPush = null
+        uiState.clipboardPull = null
+        uiState.uploadToDesktop = null
         uiState.connected = false
         uiState.videoReady = false
         try {

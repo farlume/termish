@@ -111,6 +111,7 @@ import dev.termish.util.monospaceFontFamily
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 屏幕 tab（远程画面）：全屏播放 H.264 推流，黑底 + Fit 缩放；
@@ -143,6 +144,51 @@ fun ScreenContent(
     val s = LocalAppStrings.current
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    @Suppress("DEPRECATION")
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val screenScope = androidx.compose.runtime.rememberCoroutineScope()
+    var lastPushedClip by remember(state) { mutableStateOf("") }
+    LaunchedEffect(state.connected, state.clipboardPush) {
+        if (state.connected && state.clipboardPush != null) {
+            val localText = clipboard.getText()?.text.orEmpty()
+            if (localText.isNotEmpty() && localText != lastPushedClip) {
+                lastPushedClip = localText
+                state.clipboardPush?.invoke(localText)
+            }
+        }
+    }
+    val desktopFilePicker =
+        rememberFilePicker { picked ->
+            state.uploadToDesktop?.invoke(
+                picked.name,
+                {
+                    try {
+                        val chunks = mutableListOf<ByteArray>()
+                        var total = 0
+                        while (true) {
+                            val chunk = picked.readChunk() ?: break
+                            chunks.add(chunk)
+                            total += chunk.size
+                        }
+                        val out = ByteArray(total)
+                        var off = 0
+                        for (c in chunks) {
+                            c.copyInto(out, off)
+                            off += c.size
+                        }
+                        out
+                    } finally {
+                        picked.close()
+                    }
+                },
+                { remotePath ->
+                    if (remotePath != null) {
+                        state.clipboardPush?.invoke(remotePath)
+                    }
+                },
+            ) ?: picked.close()
+        }
     // 远程键盘工具栏（右下角 ⌨ 按钮展开）：软键盘 + 一行功能键。
     // 布局：画面(weight 1f) + 工具栏 + 隐藏输入框——imePadding 把工具栏
     // 顶到键盘上方，工具栏顶部 = 画面底部（用户要求：不覆盖画面）
@@ -398,20 +444,26 @@ fun ScreenContent(
                                 val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
+                                    val downTime = down.uptimeMillis
                                     val sender = state.controlSender
                                     var multi = false
                                     var moved = false
+                                    var dragging = false
                                     var lastPos = down.position
                                     var prevCentroid = Offset.Zero
                                     var scrollAccum = 0f
                                     var scrolled = false
+                                    var threeStart = Offset.Unspecified
+                                    var threeFired = false
                                     val w = videoViewportSize.width.coerceAtLeast(1).toFloat()
                                     val h = videoViewportSize.height.coerceAtLeast(1).toFloat()
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
-                                            if (!moved && !scrolled) {
+                                            if (dragging) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, state.cursorX, state.cursorY, 0)
+                                            } else if (!moved && !scrolled && !threeFired) {
                                                 if (multi) {
                                                     sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, state.cursorX, state.cursorY, 0)
                                                 } else {
@@ -420,7 +472,42 @@ fun ScreenContent(
                                             }
                                             break
                                         }
-                                        if (pressed.size >= 2) {
+                                        if (pressed.size >= 3) {
+                                            multi = true
+                                            val c3 = (pressed[0].position + pressed[1].position + pressed[2].position) / 3f
+                                            if (threeStart == Offset.Unspecified) {
+                                                threeStart = c3
+                                            } else if (!threeFired) {
+                                                val delta3 = c3 - threeStart
+                                                when {
+                                                    delta3.y < -80f && abs(delta3.y) > abs(delta3.x) -> {
+                                                        state.keySender?.invoke(
+                                                            ScreenControlPacket.KeyCode.UP,
+                                                            ScreenControlPacket.MOD_CONTROL,
+                                                            "",
+                                                        )
+                                                        threeFired = true
+                                                    }
+                                                    delta3.x < -80f && abs(delta3.x) > abs(delta3.y) -> {
+                                                        state.keySender?.invoke(
+                                                            ScreenControlPacket.KeyCode.RIGHT,
+                                                            ScreenControlPacket.MOD_CONTROL,
+                                                            "",
+                                                        )
+                                                        threeFired = true
+                                                    }
+                                                    delta3.x > 80f && abs(delta3.x) > abs(delta3.y) -> {
+                                                        state.keySender?.invoke(
+                                                            ScreenControlPacket.KeyCode.LEFT,
+                                                            ScreenControlPacket.MOD_CONTROL,
+                                                            "",
+                                                        )
+                                                        threeFired = true
+                                                    }
+                                                }
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        } else if (pressed.size >= 2) {
                                             val centroid = (pressed[0].position + pressed[1].position) / 2f
                                             if (!multi) {
                                                 multi = true
@@ -437,15 +524,26 @@ fun ScreenContent(
                                             }
                                             event.changes.forEach { it.consume() }
                                         } else if (!multi) {
-                                            val p = pressed[0].position
+                                            val ch = pressed[0]
+                                            val p = ch.position
                                             val d = p - lastPos
                                             if (!moved && d.getDistance() > slop) {
                                                 moved = true
+                                                if (ch.uptimeMillis - downTime >= 350L) {
+                                                    dragging = true
+                                                    sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, state.cursorX, state.cursorY, 0)
+                                                }
                                             }
                                             if (moved) {
                                                 state.cursorX = (state.cursorX + (d.x / w) * 1.25f).coerceIn(0f, 1f)
                                                 state.cursorY = (state.cursorY + (d.y / h) * 1.25f).coerceIn(0f, 1f)
-                                                sender?.invoke(ScreenControlPacket.TYPE_MOVE, state.cursorX, state.cursorY, 0)
+                                                val type =
+                                                    if (dragging) {
+                                                        ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG
+                                                    } else {
+                                                        ScreenControlPacket.TYPE_MOVE
+                                                    }
+                                                sender?.invoke(type, state.cursorX, state.cursorY, 0)
                                             }
                                             lastPos = p
                                             event.changes.forEach { it.consume() }
@@ -453,17 +551,22 @@ fun ScreenContent(
                                     }
                                 }
                             } else if (state.controlMode) {
-                                // 远程操作：单指 = 鼠标左键（按下/拖动/抬起），双指垂直滑动 = 滚轮。
-                                // 坐标归一化到画面显示区域；事件不经队列即时发（丢包容忍）
+                                // 远程操作：单指轻点 = 左键点击，单指长按拖动 = 左键拖拽窗口，
+                                // 双指轻点 = 右键，双指捏合 = 缩放，双指垂直滑动 = 滚轮。
                                 val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
+                                    val downTime = down.uptimeMillis
                                     val sender = state.controlSender
                                     // 点击涟漪反馈（ToDesk 同款）：按下点扩散圆圈
                                     val rippleId = (rippleSeq++)
                                     ripple = RippleFx(down.position.x, down.position.y, rippleId)
                                     var multi = false
+                                    var everMulti = false
+                                    var pinched = false
+                                    var scrolled = false
                                     var moved = false
+                                    var dragging = false
                                     var lastPos = down.position
                                     var lastN = toScreenNorm(down.position, state)
                                     // 双指手势状态：捏合距离（本地缩放）+ 质心垂直位移（滚轮）
@@ -471,18 +574,26 @@ fun ScreenContent(
                                     var prevCentroid = Offset.Zero
                                     var scrollAccum = 0f
                                     // 按下即左键 down（轻点 = down+up 点击；滑动 = 拖动画布，
-                                    // 不模拟鼠标移动——用户手势定义：单指滑动就是滑动）
+                                    // 长按后再滑动 = 远端窗口拖拽）
                                     sender?.invoke(ScreenControlPacket.TYPE_DOWN, lastN.first, lastN.second, 0)
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
-                                            // 全部抬起 = 左键 up（轻点 = 点击；滑动抬起无副作用）
-                                            sender?.invoke(ScreenControlPacket.TYPE_UP, lastN.first, lastN.second, 0)
+                                            if (dragging) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, lastN.first, lastN.second, 0)
+                                            } else {
+                                                sender?.invoke(ScreenControlPacket.TYPE_UP, lastN.first, lastN.second, 0)
+                                                if (everMulti && !pinched && !scrolled) {
+                                                    val rc = toScreenNorm(prevCentroid, state)
+                                                    sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, rc.first, rc.second, 0)
+                                                }
+                                            }
                                             break
                                         }
                                         if (pressed.size >= 2) {
                                             multi = true
+                                            everMulti = true
                                             // 双指：捏合 = 本地放大（质心锚定）；距离稳定时
                                             // 质心垂直滑动 = 滚轮（50px 一行）
                                             val p1 = pressed[0].position
@@ -493,6 +604,7 @@ fun ScreenContent(
                                                 val factor = dist / prevDist
                                                 // 阈值 0.03：手指自然抖动（<3%）不算捏合
                                                 if (abs(factor - 1f) > 0.03f) {
+                                                    pinched = true
                                                     // 捏合 → 本地缩放：放大后点击坐标经
                                                     // toScreenNorm 自动映射（含 zoom/pan），
                                                     // 精确点小按钮（用户反馈：操作中太小）
@@ -517,6 +629,7 @@ fun ScreenContent(
                                                     scrollAccum += centroid.y - prevCentroid.y
                                                     val delta = (scrollAccum / 50f).toInt()
                                                     if (delta != 0) {
+                                                        scrolled = true
                                                         sender?.invoke(ScreenControlPacket.TYPE_SCROLL, lastN.first, lastN.second, -delta)
                                                         scrollAccum -= delta * 50f
                                                     }
@@ -526,21 +639,30 @@ fun ScreenContent(
                                             prevCentroid = centroid
                                             event.changes.forEach { it.consume() }
                                         } else {
-                                            // 单指：slop 后 = 拖动画布（平移视口，放大后看
-                                            // 别处；zoom=1 时钳制归零自然无效）。不模拟鼠标
-                                            // 移动（用户手势定义：单指就是滑动）
+                                            // 单指：长按 ≥350ms 后移动 = 远端左键拖拽窗口；
+                                            // 立即滑动 = 平移本地放大视口。
                                             if (multi) {
                                                 multi = false
                                                 moved = false
                                                 lastPos = pressed[0].position
                                             }
-                                            val p = pressed[0].position
+                                            val ch = pressed[0]
+                                            val p = ch.position
                                             val d = p - lastPos
                                             if (!moved && d.getDistance() > slop) {
                                                 moved = true
+                                                if (!everMulti && ch.uptimeMillis - downTime >= 350L) {
+                                                    dragging = true
+                                                    sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, lastN.first, lastN.second, 0)
+                                                }
                                                 lastPos = p
                                             }
-                                            if (moved) {
+                                            if (dragging) {
+                                                lastN = toScreenNorm(p, state)
+                                                sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DRAG, lastN.first, lastN.second, 0)
+                                                lastPos = p
+                                                event.changes.forEach { it.consume() }
+                                            } else if (moved) {
                                                 panOffset =
                                                     Offset(
                                                         panOffset.x + d.x,
@@ -1012,6 +1134,49 @@ fun ScreenContent(
                                 state.sharpText = !state.sharpText
                                 onStreamConfigChange(state.streamFps, currentScale)
                             },
+                )
+                Text(
+                    text = "Clip",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier =
+                        Modifier
+                            .padding(start = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                            .clickable {
+                                screenScope.launch {
+                                    val remote = state.clipboardPull?.invoke()
+                                    if (!remote.isNullOrEmpty()) {
+                                        lastPushedClip = remote
+                                        clipboard.setText(
+                                            androidx.compose.ui.text
+                                                .AnnotatedString(remote),
+                                        )
+                                    } else {
+                                        val local = clipboard.getText()?.text.orEmpty()
+                                        if (local.isNotEmpty()) {
+                                            lastPushedClip = local
+                                            state.clipboardPush?.invoke(local)
+                                        }
+                                    }
+                                }
+                            },
+                )
+                Text(
+                    text = "Send",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier =
+                        Modifier
+                            .padding(start = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                            .clickable { desktopFilePicker() },
                 )
                 // 帧率/画质切换按钮（右上角）：点击弹菜单选档位，
                 // 生效方式 = 写远端 relay 配置 + 重建推流会话
