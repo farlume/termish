@@ -56,11 +56,11 @@ you want terminal programs to survive client disconnects.
 
 | Capability | What you can do |
 | --- | --- |
-| **Host list and sessions** | Keep direct SSH and Mosh hosts in one place. From a host, open Terminal, Herdr, Files or remote screen, and see active sessions before you reconnect. |
+| **Host list and sessions** | Keep direct SSH, Mosh, and ProxyJump bastion hosts in one place, or batch-import `~/.ssh/config`. Open Terminal, Herdr, Files or remote screen, and see active sessions before you reconnect. |
 | **Terminal-first Herdr workspace** | Keep the familiar terminal workflow: enter Herdr, run Codex or Pi, switch workspaces and inspect live task output. Termish starts Herdr through SSH or Mosh and can guide its remote installation. |
-| **Remote screen** | View the remote desktop in a floating window or full screen; use touch or a virtual mouse to check and operate desktop apps alongside the terminal or Herdr. |
-| **Mobile development loop** | Give an agent a task, upload a screenshot or file, inspect diffs and remote files, then continue in the same terminal. |
-| **SSH + Mosh sessions** | Open multiple terminal tabs and run tmux, vim, htop or any TUI. Mosh supports network roaming and local echo prediction for typing over slower connections. |
+| **Remote screen** | View the remote desktop in a floating window or full screen with an unobstructed floating capsule and control center. Use touch, trackpad mode (long-press window drag, two-finger right-click, Mac three-finger gestures), a virtual mouse, a Mac shortcut grid, display switching, sharp-text mode (`HD+`), two-way clipboard sync, and one-tap file upload to Desktop. |
+| **Mobile development loop** | Give an agent a task, search full scrollback, view inline images (iTerm2 OSC 1337 & Kitty Graphics), tap URLs or remote file paths to jump straight into SFTP, forward local SSH ports (auto-forwarding `localhost:<port>` links), and receive background completion notifications (`OSC 9` / `OSC 777` / `BEL`). |
+| **SSH + Mosh sessions** | Open multiple terminal tabs (with side-by-side split view on wide/landscape screens) and run tmux, vim, htop or any TUI. Mosh supports network roaming and local echo prediction for typing over slower connections. |
 | **Files and input built for phones** | Upload, download, search and organize files through SFTP; preview images including SVG, and stream videos with native playback controls and seeking. Use a CTRL / ALT / ESC toolbar, touch gestures and Chinese IME support in the terminal. |
 | **Your hosts, your credentials** | Connect directly to your servers. Store saved secrets with Android Keystore or iOS Keychain. No Termish account, telemetry or hosted relay is required. |
 

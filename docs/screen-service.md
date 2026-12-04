@@ -224,3 +224,10 @@ macOS Python 回归通过 `python3 -m unittest discover -s screenService/macos/t
 端到端用例与报告保存在本地 `.aiadb/`，不随仓库分发。
 Mac 上 `scripts/service-test.sh screenService` 还验证原生 VideoToolbox 图案编码、Annex-B 参数集与 FFmpeg 解码，
 此项不访问桌面、不需要录屏许可。另需实际验证授权后合盖、锁屏、显示重配置和断开后电源声明释放。
+
+## 推流配置扩展（`~/.termish-screen.conf`）
+
+除 `fps=` 与 `scale=` 外，服务端还支持以下可选键（缺省保持原默认行为，向后兼容）：
+
+- `display=<1..8>`：目标显示器索引（1-based；macOS 映射到 AVFoundation 屏幕索引，Linux X11 映射到 `DISPLAY.<display-1>`）。
+- `sharp_text=<0|1>`：高锐度文字模式；开启后码率预算提升 1.4×（上限 48 Mbps）并缩短关键帧间隔（`(fps / 3).max(10)`），改善 IDE/终端细小文字清晰度。

@@ -149,7 +149,13 @@ OSC / OSC_ESC / DCS / DCS_ESC）。
 - 光标：DECSCUSR 稳态样式（2/4/6）常亮，闪烁样式按 530ms 相位交替；块状光标下字符反色重绘。
 - 目标列数模式：按 12sp 参考测量反算字号，逐次实测校正列数（见 `effectiveFontSizeSp`）。
 
+## 扩展协议（内联图片、通知与链接）
+
+- **内联图片**：支持 iTerm2 `OSC 1337;File=inline=1:...` 与 Kitty Graphics `APC G`（PNG `f=100` 及原始 RGB/RGBA `f=24`/`f=32`，含分块传输 `m=1/0`、`a=T/t/p/d`）。图片按绝对行号锚定在 `TerminalImageStore`（单图上限 8 MiB、总缓存 32 MiB / 24 张 LRU），清屏/退出备用屏/重置时自动清理；点击图片可全屏缩放与保存。
+- **桌面通知**：解析 `OSC 9`（自动忽略 ConEmu 进度条 `9;4;`）、`OSC 777;notify;title;body` 与 `BEL`（`0x07`），应用在后台时经 `NotificationCenter` 节流触发本地通知。
+- **搜索与链接检测**：`TerminalSearch` 支持全量 scrollback + 当前屏大小写忽略检索与宽字符列映射；`TerminalLinkDetector` 识别 OSC 8、普通 HTTP(S) URL 与远端文件路径（自动剥离 `:line:col` 并跳转 SFTP）。
+
 ## 测试纪律
 
 任何 `term/` 改动（转义序列、缓冲行为、宽字符）必须配 `commonTest/` 单测：
-`TerminalBufferTest` / `TerminalEmulatorTest` / `TerminalColorTest` / `TerminalSelectionTest`。
+`TerminalBufferTest` / `TerminalEmulatorTest` / `TerminalColorTest` / `TerminalSelectionTest` / `TerminalSearchTest` / `TerminalLinkDetectorTest` / `TerminalImageTest` / `TerminalNotificationTest`。
