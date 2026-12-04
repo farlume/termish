@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.25] - 2026-12-04
+
+### 修复
+
+- **外接触摸板/鼠标右键识别**：修复平板外接键盘触摸板双指点击（Android 上报为鼠标次键 `isSecondaryPressed`）被误判为左键单击的问题，直触与触控板模式均正确弹出远端右键菜单
+
 ## [1.8.24] - 2026-12-04
 
 ### 优化
@@ -835,7 +841,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.24...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.25...HEAD
+[1.8.25]: https://github.com/farlume/termish/compare/v1.8.24...v1.8.25
 [1.8.24]: https://github.com/farlume/termish/compare/v1.8.23...v1.8.24
 [1.8.23]: https://github.com/farlume/termish/compare/v1.8.22...v1.8.23
 [1.8.22]: https://github.com/farlume/termish/compare/v1.8.21...v1.8.22

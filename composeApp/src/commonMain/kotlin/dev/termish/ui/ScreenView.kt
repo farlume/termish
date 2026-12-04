@@ -90,6 +90,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -467,11 +468,12 @@ fun ScreenContent(
                                     val down = awaitFirstDown()
                                     val downTime = down.uptimeMillis
                                     val sender = state.controlSender
+                                    val secondaryButton = currentEvent.buttons.isSecondaryPressed
                                     var multi = false
                                     var moved = false
                                     var dragging = false
                                     // 双击后第二下按住直接进入左键拖拽（macOS 触控板 Tap-and-drag）
-                                    if (downTime - lastTapUpTime in 1L..320L) {
+                                    if (!secondaryButton && downTime - lastTapUpTime in 1L..320L) {
                                         dragging = true
                                         moved = true
                                         sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, state.cursorX, state.cursorY, 0)
@@ -490,7 +492,10 @@ fun ScreenContent(
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
-                                            if (dragging) {
+                                            if (secondaryButton) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, state.cursorX, state.cursorY, 0)
+                                                lastTapUpTime = 0L
+                                            } else if (dragging) {
                                                 sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, state.cursorX, state.cursorY, 0)
                                                 lastTapUpTime = 0L
                                             } else if (multi) {
@@ -607,6 +612,7 @@ fun ScreenContent(
                                     val down = awaitFirstDown()
                                     val downTime = down.uptimeMillis
                                     val sender = state.controlSender
+                                    val secondaryButton = currentEvent.buttons.isSecondaryPressed
                                     // 点击涟漪反馈（ToDesk 同款）：按下点扩散圆圈
                                     val rippleId = (rippleSeq++)
                                     ripple = RippleFx(down.position.x, down.position.y, rippleId)
@@ -627,7 +633,9 @@ fun ScreenContent(
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
-                                            if (dragging) {
+                                            if (secondaryButton) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, lastN.first, lastN.second, 0)
+                                            } else if (dragging) {
                                                 sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, lastN.first, lastN.second, 0)
                                             } else if (everMulti) {
                                                 if (!pinched && !scrolled) {
