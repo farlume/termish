@@ -1297,6 +1297,17 @@ fun ScreenContent(
                             shortcutGridOpen = true
                             keyboardOpen = true
                         }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "画质与帧率",
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                         StreamQualitySwitcher(
                             fps = state.streamFps,
                             quality = state.streamQuality,

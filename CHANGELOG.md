@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.30] - 2026-12-04
+
+### 修复
+
+- **修复手机竖屏远程控制中心布局挤压**：将「画质与帧率」切换胶囊移至独立一行，上方「远程设置」保持 4 列与「快捷操作」对齐，避免窄屏下文字被挤成竖排
+
 ## [1.8.29] - 2026-12-04
 
 ### 修复
@@ -867,7 +873,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.29...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.30...HEAD
+[1.8.30]: https://github.com/farlume/termish/compare/v1.8.29...v1.8.30
 [1.8.29]: https://github.com/farlume/termish/compare/v1.8.28...v1.8.29
 [1.8.28]: https://github.com/farlume/termish/compare/v1.8.27...v1.8.28
 [1.8.27]: https://github.com/farlume/termish/compare/v1.8.26...v1.8.27
