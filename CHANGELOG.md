@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.18] - 2026-12-04
+
+### 修复
+
+- **终端搜索框无法输入**：为搜索输入框补齐圆角背景与自动聚焦/唤起键盘逻辑，避免被终端隐藏输入框抢占焦点
+- **恢复顶部 Tab 栏空间**：将搜索入口从顶部 Tab 栏移回右下角悬浮工具菜单（共 6 项），不再挤占 Tab 区域
+
 ## [1.8.17] - 2026-12-04
 
 ### 优化
@@ -781,7 +788,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.17...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.18...HEAD
+[1.8.18]: https://github.com/farlume/termish/compare/v1.8.17...v1.8.18
 [1.8.17]: https://github.com/farlume/termish/compare/v1.8.16...v1.8.17
 [1.8.16]: https://github.com/farlume/termish/compare/v1.8.15...v1.8.16
 [1.8.15]: https://github.com/farlume/termish/compare/v1.8.14...v1.8.15

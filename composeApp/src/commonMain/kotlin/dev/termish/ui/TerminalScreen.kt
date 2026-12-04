@@ -297,7 +297,6 @@ fun TerminalScreen(
     val screenWidthDp = with(screenDensity) { screenSize.width.toDp() }
     val canSplit = screenWidthDp >= 720.dp && tabs.size >= 2
     var splitEnabled by remember { mutableStateOf(false) }
-    var searchTriggerSeq by remember { mutableIntStateOf(0) }
     val secondaryTab =
         if (canSplit && splitEnabled) {
             tabs.firstOrNull { it.id != current.id }
@@ -338,7 +337,6 @@ fun TerminalScreen(
                         onStreamConfigChange = { host, fps, scale ->
                             onStreamConfigChange(host, fps, scale)
                         },
-                        searchTriggerSeq = if (tab.id == current.id) searchTriggerSeq else 0,
                     )
                 is SessionTab.Sftp ->
                     SftpContent(
@@ -382,7 +380,6 @@ fun TerminalScreen(
                 canSplit = canSplit,
                 splitEnabled = splitEnabled,
                 onToggleSplit = { splitEnabled = !splitEnabled },
-                onSearch = if (current is SessionTab.Terminal) ({ searchTriggerSeq++ }) else null,
             )
             if (secondaryTab != null) {
                 Row(Modifier.fillMaxSize()) {
@@ -512,8 +509,6 @@ private fun TerminalBody(
     onSftpPathChanged: (Host, String) -> Unit = { _, _ -> },
     /** 屏幕（菜单项）：打开当前主机的远程画面。 */
     onOpenScreen: (Host) -> Unit = {},
-    /** 顶部搜索图标点击序号：每次递增切换搜索栏展开/收起。 */
-    searchTriggerSeq: Int = 0,
     /** 终端页小窗：当前主机活跃屏幕会话的 uiState（点击 = 就地全屏）。 */
     screenPip: ScreenUiState? = null,
     /** 小窗 ✕：关闭当前屏幕会话（由 AppRoot 销毁会话并移除条目）。 */
@@ -565,10 +560,13 @@ private fun TerminalBody(
     // ---- 终端内容搜索 ----
     var searchOpen by remember(controller) { mutableStateOf(false) }
     var searchQuery by remember(controller) { mutableStateOf("") }
-    LaunchedEffect(searchTriggerSeq) {
-        if (searchTriggerSeq > 0) {
-            searchOpen = !searchOpen
-            if (!searchOpen) searchQuery = ""
+    val searchFocusRequester = remember { FocusRequester() }
+    val searchKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            delay(80)
+            runCatching { searchFocusRequester.requestFocus() }
+            searchKeyboard?.show()
         }
     }
     var activeSearchIndex by remember(controller) { mutableIntStateOf(0) }
@@ -1340,17 +1338,28 @@ private fun TerminalBody(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
+                                cursorBrush =
+                                    androidx.compose.ui.graphics
+                                        .SolidColor(MaterialTheme.colorScheme.primary),
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .focusRequester(searchFocusRequester)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                 decorationBox = { inner ->
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            s.terminalSearchHint,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                s.terminalSearchHint,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        inner()
                                     }
-                                    inner()
                                 },
                             )
                             val countLabel =
@@ -1410,6 +1419,15 @@ private fun TerminalBody(
                         onMenuOpenChange = { toolMenuOpen = it },
                         items =
                             listOf(
+                                CanvasMenuAction(
+                                    id = "search",
+                                    label = s.terminalSearch,
+                                    icon = Icons.Filled.Search,
+                                    onClick = {
+                                        toolMenuOpen = false
+                                        searchOpen = true
+                                    },
+                                ),
                                 CanvasMenuAction(
                                     id = "port_forward",
                                     label = s.terminalPortForward,
@@ -1818,7 +1836,6 @@ private fun TerminalTabBar(
     canSplit: Boolean = false,
     splitEnabled: Boolean = false,
     onToggleSplit: () -> Unit = {},
-    onSearch: (() -> Unit)? = null,
 ) {
     val s = LocalAppStrings.current
     var addOpen by remember { mutableStateOf(false) }
@@ -1932,15 +1949,6 @@ private fun TerminalTabBar(
                             onPositioned = { x, w -> chipLayout[tab.id] = x to w },
                         )
                     }
-                }
-            }
-            if (onSearch != null) {
-                IconButton(onClick = onSearch) {
-                    Icon(
-                        Icons.Filled.Search,
-                        contentDescription = s.terminalSearch,
-                        tint = barForeground,
-                    )
                 }
             }
             if (canSplit) {
