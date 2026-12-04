@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.29] - 2026-12-04
+
+### 修复
+
+- **修复 CI `remote-service-payloads` 下载路径**：`Android` 构建任务将 `download-artifact@v4` 解压路径修正为 `screenService/build/binaries`，确保 `:screenServiceBuild` 正确将已签名的 macOS（`Darwin-arm64` / `Darwin-x86_64`）与 Linux 全量服务端产物打入 Release APK
+
 ## [1.8.28] - 2026-12-04
 
 ### 修复
@@ -861,7 +867,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.28...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.29...HEAD
+[1.8.29]: https://github.com/farlume/termish/compare/v1.8.28...v1.8.29
 [1.8.28]: https://github.com/farlume/termish/compare/v1.8.27...v1.8.28
 [1.8.27]: https://github.com/farlume/termish/compare/v1.8.26...v1.8.27
 [1.8.26]: https://github.com/farlume/termish/compare/v1.8.25...v1.8.26
