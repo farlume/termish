@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.19] - 2026-12-04
+
+### 新增
+
+- **远程画面触控板模式**：全屏顶栏支持 `Touch / Trackpad` 一键切换，触控板模式下支持单指相对移动光标、单指轻点左键、双指轻点右键与双指滚轮
+- **远程画面多显示器切换**：Rust `screenService` 与客户端支持 `display` 配置（全屏顶栏 `D1/D2/D3` 快速切屏），兼容 macOS 与 Linux X11
+- **远程画面高锐度文字模式**：新增 `HD+`（`sharp_text`）开关，提升码率上限并缩短关键帧间隔，显著改善代码与终端文字清晰度
+
 ## [1.8.18] - 2026-12-04
 
 ### 修复
@@ -788,7 +796,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.18...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.19...HEAD
+[1.8.19]: https://github.com/farlume/termish/compare/v1.8.18...v1.8.19
 [1.8.18]: https://github.com/farlume/termish/compare/v1.8.17...v1.8.18
 [1.8.17]: https://github.com/farlume/termish/compare/v1.8.16...v1.8.17
 [1.8.16]: https://github.com/farlume/termish/compare/v1.8.15...v1.8.16

@@ -726,8 +726,10 @@ class ScreenSession internal constructor(
         scale: String,
     ): Boolean {
         val s = ssh ?: return false
+        val display = uiState.displayIndex.coerceIn(1, 8)
+        val sharp = if (uiState.sharpText) 1 else 0
         // scale 为受控常量（如 1280:-2，无引号字符），安全直接拼接
-        val cmd = "printf 'fps=%d\\nscale=%s\\n' $fps '$scale' > ~/.termish-screen.conf"
+        val cmd = "printf 'fps=%d\\nscale=%s\\ndisplay=%d\\nsharp_text=%d\\n' $fps '$scale' $display $sharp > ~/.termish-screen.conf"
         return withContext(ioDispatcher()) { s.runCommand(cmd, 5_000) != null }
     }
 

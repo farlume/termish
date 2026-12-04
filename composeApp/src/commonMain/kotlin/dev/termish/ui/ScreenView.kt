@@ -392,8 +392,67 @@ fun ScreenContent(
                         // ScreenSession/ScreenUiState。如果手势协程不重启，它会继续
                         // 捕获旧 state，把触摸发到已关闭的 controlSender；虚拟鼠标
                         // 回调经重组后却正常，因而表现为“手指失效、鼠标正常”。
-                        .pointerInput(state, state.controlMode, videoViewportSize) {
-                            if (state.controlMode) {
+                        .pointerInput(state, state.controlMode, state.touchpadMode, videoViewportSize) {
+                            if (state.controlMode && state.touchpadMode) {
+                                // 触控板模式：单指滑动相对移动光标、轻点左键、双指轻点右键、双指滑动滚轮
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    val sender = state.controlSender
+                                    var multi = false
+                                    var moved = false
+                                    var lastPos = down.position
+                                    var prevCentroid = Offset.Zero
+                                    var scrollAccum = 0f
+                                    var scrolled = false
+                                    val w = videoViewportSize.width.coerceAtLeast(1).toFloat()
+                                    val h = videoViewportSize.height.coerceAtLeast(1).toFloat()
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.isEmpty()) {
+                                            if (!moved && !scrolled) {
+                                                if (multi) {
+                                                    sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, state.cursorX, state.cursorY, 0)
+                                                } else {
+                                                    sender?.invoke(ScreenControlPacket.TYPE_CLICK, state.cursorX, state.cursorY, 0)
+                                                }
+                                            }
+                                            break
+                                        }
+                                        if (pressed.size >= 2) {
+                                            val centroid = (pressed[0].position + pressed[1].position) / 2f
+                                            if (!multi) {
+                                                multi = true
+                                                prevCentroid = centroid
+                                            } else {
+                                                scrollAccum += centroid.y - prevCentroid.y
+                                                val delta = (scrollAccum / 50f).toInt()
+                                                if (delta != 0) {
+                                                    scrolled = true
+                                                    sender?.invoke(ScreenControlPacket.TYPE_SCROLL, state.cursorX, state.cursorY, -delta)
+                                                    scrollAccum -= delta * 50f
+                                                }
+                                                prevCentroid = centroid
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        } else if (!multi) {
+                                            val p = pressed[0].position
+                                            val d = p - lastPos
+                                            if (!moved && d.getDistance() > slop) {
+                                                moved = true
+                                            }
+                                            if (moved) {
+                                                state.cursorX = (state.cursorX + (d.x / w) * 1.25f).coerceIn(0f, 1f)
+                                                state.cursorY = (state.cursorY + (d.y / h) * 1.25f).coerceIn(0f, 1f)
+                                                sender?.invoke(ScreenControlPacket.TYPE_MOVE, state.cursorX, state.cursorY, 0)
+                                            }
+                                            lastPos = p
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            } else if (state.controlMode) {
                                 // 远程操作：单指 = 鼠标左键（按下/拖动/抬起），双指垂直滑动 = 滚轮。
                                 // 坐标归一化到画面显示区域；事件不经队列即时发（丢包容忍）
                                 val slop = viewConfiguration.touchSlop
@@ -896,6 +955,62 @@ fun ScreenContent(
                                 // 状态（之前强制 zoom=1，用户反馈「一开始就是放大的，
                                 // 点操作又变小了」）
                                 state.controlMode = !state.controlMode
+                            },
+                )
+                if (state.controlMode) {
+                    Text(
+                        text = if (state.touchpadMode) "Trackpad" else "Touch",
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier =
+                            Modifier
+                                .padding(start = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (state.touchpadMode) Color(0xFF0EA5E9).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f),
+                                ).padding(horizontal = 8.dp, vertical = 5.dp)
+                                .clickable { state.touchpadMode = !state.touchpadMode },
+                    )
+                }
+                val currentScale =
+                    when (state.streamQuality) {
+                        0 -> "854:-2"
+                        1 -> "1280:-2"
+                        2 -> "1920:-2"
+                        else -> "native"
+                    }
+                Text(
+                    text = "D${state.displayIndex}",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier =
+                        Modifier
+                            .padding(start = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                            .clickable {
+                                state.displayIndex = if (state.displayIndex >= 3) 1 else state.displayIndex + 1
+                                onStreamConfigChange(state.streamFps, currentScale)
+                            },
+                )
+                Text(
+                    text = "HD+",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier =
+                        Modifier
+                            .padding(start = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (state.sharpText) Color(0xFF16A34A).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f),
+                            ).padding(horizontal = 7.dp, vertical = 5.dp)
+                            .clickable {
+                                state.sharpText = !state.sharpText
+                                onStreamConfigChange(state.streamFps, currentScale)
                             },
                 )
                 // 帧率/画质切换按钮（右上角）：点击弹菜单选档位，

@@ -173,6 +173,10 @@ impl Config {
 pub struct StreamSettings {
     pub fps: u32,
     pub scale: String,
+    /// Display index (1-based; macOS AVFoundation screen index, Linux X11 screen = display - 1).
+    pub display: u32,
+    /// High-sharpness text mode: higher bitrate budget + shorter GOP for crisp IDE/terminal text.
+    pub sharp_text: bool,
 }
 
 impl StreamSettings {
@@ -180,10 +184,18 @@ impl StreamSettings {
         let mut cfg = Self {
             fps: 30,
             scale: "1280:-2".into(),
+            display: 1,
+            sharp_text: false,
         };
         for line in fs::read_to_string(path).unwrap_or_default().lines() {
             if let Some(value) = line.strip_prefix("fps=") {
                 cfg.fps = value.parse::<u32>().unwrap_or(30).clamp(1, 120);
+            }
+            if let Some(value) = line.strip_prefix("display=") {
+                cfg.display = value.parse::<u32>().unwrap_or(1).clamp(1, 8);
+            }
+            if let Some(value) = line.strip_prefix("sharp_text=") {
+                cfg.sharp_text = value == "1" || value.eq_ignore_ascii_case("true");
             }
             if let Some(value) = line.strip_prefix("scale=") {
                 // Filter syntax is deliberately restricted to the mobile presets.
@@ -234,8 +246,17 @@ impl StreamSettings {
         } else {
             base
         };
-        let kbps = (mbps * 1000 * bitrate_scale.clamp(40, 100) / 100).max(1000);
-        let gop = (self.fps / 2).max(15).to_string();
+        let base_kbps = (mbps * 1000 * bitrate_scale.clamp(40, 100) / 100).max(1000);
+        let kbps = if self.sharp_text {
+            (base_kbps * 14 / 10).min(48_000)
+        } else {
+            base_kbps
+        };
+        let gop = if self.sharp_text {
+            (self.fps / 3).max(10).to_string()
+        } else {
+            (self.fps / 2).max(15).to_string()
+        };
         let filter = if wayland {
             if self.scale == "native" {
                 "null".into()
@@ -255,20 +276,19 @@ impl StreamSettings {
                 "pipe:0".into(),
             ]
         } else if cfg!(target_os = "macos") {
-            [
-                "-f",
-                "avfoundation",
-                "-capture_cursor",
-                "1",
-                "-pixel_format",
-                "uyvy422",
-                "-framerate",
-                &self.fps.to_string(),
-                "-i",
-                "1:none",
+            let input_spec = format!("{}:none", self.display.clamp(1, 8));
+            vec![
+                "-f".into(),
+                "avfoundation".into(),
+                "-capture_cursor".into(),
+                "1".into(),
+                "-pixel_format".into(),
+                "uyvy422".into(),
+                "-framerate".into(),
+                self.fps.to_string(),
+                "-i".into(),
+                input_spec,
             ]
-            .map(str::to_owned)
-            .to_vec()
         } else {
             vec![
                 "-f".into(),
@@ -276,7 +296,11 @@ impl StreamSettings {
                 "-framerate".into(),
                 self.fps.to_string(),
                 "-i".into(),
-                format!("{}.0", env::var("DISPLAY").unwrap_or_else(|_| ":0".into())),
+                format!(
+                    "{}.{}",
+                    env::var("DISPLAY").unwrap_or_else(|_| ":0".into()),
+                    self.display.saturating_sub(1)
+                ),
             ]
         };
         if !cfg!(target_os = "macos") {
@@ -423,9 +447,21 @@ mod tests {
         let cfg = StreamSettings {
             fps: 120,
             scale: "2560:-2".into(),
+            display: 1,
+            sharp_text: false,
         };
         let args = cfg.args(75);
         assert!(args.contains(&"36000k".into()));
         assert!(args.contains(&"60".into()));
+
+        let sharp = StreamSettings {
+            fps: 30,
+            scale: "1280:-2".into(),
+            display: 2,
+            sharp_text: true,
+        };
+        let sharp_args = sharp.args(100);
+        assert!(sharp_args.contains(&"8400k".into()));
+        assert!(sharp_args.contains(&"10".into()));
     }
 }

@@ -50,6 +50,12 @@ class ScreenUiState {
     /** 当前画质档位（全屏右上角档位显示）。 */
     var streamQuality by mutableStateOf(1)
 
+    /** 目标显示器索引（1-based，默认主屏 1）。 */
+    var displayIndex by mutableStateOf(1)
+
+    /** 高锐度文字模式（提高码率上限 + 缩短关键帧间隔）。 */
+    var sharpText by mutableStateOf(false)
+
     /** 解码能力探测的帧率上限（0 = 未知；档位菜单据此隐藏超出项）。 */
     var decoderMaxFps by mutableStateOf(0)
 
@@ -61,6 +67,13 @@ class ScreenUiState {
 
     /** 远程操作模式（触摸→鼠标/滚轮，默认开）；关闭 = 纯观看（本地缩放平移，无键盘）。 */
     var controlMode by mutableStateOf(true)
+
+    /** 触控板模式（远程操作开启时生效）：true = 单指相对移动光标 + 轻点左键 + 双指轻点右键。 */
+    var touchpadMode by mutableStateOf(false)
+
+    /** 触控板虚拟光标归一化坐标（0..1）。 */
+    var cursorX by mutableStateOf(0.5f)
+    var cursorY by mutableStateOf(0.5f)
 
     /** 被控端缺辅助功能权限（relay 状态包上报，引导用户授权）。 */
     var controlPermissionMissing by mutableStateOf(false)
