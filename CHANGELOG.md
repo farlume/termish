@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.31] - 2026-12-04
+
+### 修复与优化
+
+- **远程画面滚动体验修复**：未放大画面时直触单指上下滑动直接触发远端页面滚动；双指滚动步长调敏至 24px 并放宽捏合抖动阈值至 0.06，避免滚动被误判为缩放
+- **外接触摸板双指滚动修复**：在 `PointerEventPass.Initial` 阶段优先捕获 `PointerEventType.Scroll` 并做浮点累积，防止小幅滑动丢失
+
 ## [1.8.30] - 2026-12-04
 
 ### 修复
@@ -873,7 +880,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.30...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.31...HEAD
+[1.8.31]: https://github.com/farlume/termish/compare/v1.8.30...v1.8.31
 [1.8.30]: https://github.com/farlume/termish/compare/v1.8.29...v1.8.30
 [1.8.29]: https://github.com/farlume/termish/compare/v1.8.28...v1.8.29
 [1.8.28]: https://github.com/farlume/termish/compare/v1.8.27...v1.8.28

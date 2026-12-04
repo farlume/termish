@@ -94,6 +94,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -459,9 +460,10 @@ fun ScreenContent(
                         .pointerInput(state, state.controlMode, videoViewportSize) {
                             if (!state.controlMode) return@pointerInput
                             var lastHoverSentAt = 0L
+                            var wheelAccum = 0f
                             awaitPointerEventScope {
                                 while (true) {
-                                    val event = awaitPointerEvent()
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val sender = state.controlSender ?: continue
                                     val ch = event.changes.firstOrNull() ?: continue
                                     when (event.type) {
@@ -480,20 +482,13 @@ fun ScreenContent(
                                         PointerEventType.Scroll -> {
                                             val dy = ch.scrollDelta.y
                                             if (dy != 0f) {
-                                                val delta =
-                                                    (-dy * 3f).toInt().let {
-                                                        if (it == 0) {
-                                                            if (dy > 0f) {
-                                                                -1
-                                                            } else {
-                                                                1
-                                                            }
-                                                        } else {
-                                                            it
-                                                        }
-                                                    }
-                                                val norm = toScreenNorm(ch.position, state)
-                                                sender(ScreenControlPacket.TYPE_SCROLL, norm.first, norm.second, delta)
+                                                wheelAccum += -dy * 3f
+                                                val delta = wheelAccum.toInt()
+                                                if (delta != 0) {
+                                                    wheelAccum -= delta
+                                                    val norm = toScreenNorm(ch.position, state)
+                                                    sender(ScreenControlPacket.TYPE_SCROLL, norm.first, norm.second, delta)
+                                                }
                                                 ch.consume()
                                             }
                                         }
@@ -607,11 +602,11 @@ fun ScreenContent(
                                                 prevCentroid = centroid
                                             } else {
                                                 scrollAccum += centroid.y - prevCentroid.y
-                                                val delta = (scrollAccum / 50f).toInt()
+                                                val delta = (scrollAccum / 24f).toInt()
                                                 if (delta != 0) {
                                                     scrolled = true
                                                     sender?.invoke(ScreenControlPacket.TYPE_SCROLL, state.cursorX, state.cursorY, -delta)
-                                                    scrollAccum -= delta * 50f
+                                                    scrollAccum -= delta * 24f
                                                 }
                                                 prevCentroid = centroid
                                             }
@@ -711,8 +706,8 @@ fun ScreenContent(
                                             val centroid = (p1 + p2) / 2f
                                             if (prevDist > 0f) {
                                                 val factor = dist / prevDist
-                                                // 阈值 0.03：手指自然抖动（<3%）不算捏合
-                                                if (abs(factor - 1f) > 0.03f) {
+                                                // 阈值 0.06：避免双指上下滚动时指距轻微抖动误判为捏合缩放
+                                                if (abs(factor - 1f) > 0.06f) {
                                                     pinched = true
                                                     // 捏合 → 本地缩放：放大后点击坐标经
                                                     // toScreenNorm 自动映射（含 zoom/pan），
@@ -734,13 +729,13 @@ fun ScreenContent(
                                                     }
                                                     scrollAccum = 0f
                                                 } else {
-                                                    // 质心垂直位移 → 滚轮
+                                                    // 质心垂直位移 → 滚轮（24px 一行，更跟手）
                                                     scrollAccum += centroid.y - prevCentroid.y
-                                                    val delta = (scrollAccum / 50f).toInt()
+                                                    val delta = (scrollAccum / 24f).toInt()
                                                     if (delta != 0) {
                                                         scrolled = true
                                                         sender?.invoke(ScreenControlPacket.TYPE_SCROLL, lastN.first, lastN.second, -delta)
-                                                        scrollAccum -= delta * 50f
+                                                        scrollAccum -= delta * 24f
                                                     }
                                                 }
                                             }
@@ -783,19 +778,30 @@ fun ScreenContent(
                                                 lastPos = p
                                                 event.changes.forEach { it.consume() }
                                             } else if (moved) {
-                                                panOffset =
-                                                    Offset(
-                                                        panOffset.x + d.x,
-                                                        panOffset.y + d.y,
-                                                    )
-                                                if (videoViewportSize.width > 0 && videoViewportSize.height > 0) {
-                                                    val maxX = videoViewportSize.width * (zoomScale - 1f)
-                                                    val maxY = videoViewportSize.height * (zoomScale - 1f)
+                                                if (zoomScale <= 1.01f) {
+                                                    // 画面未放大时，单指上下滑动直接触发远端页面滚动
+                                                    scrollAccum += d.y
+                                                    val delta = (scrollAccum / 24f).toInt()
+                                                    if (delta != 0) {
+                                                        scrolled = true
+                                                        sender?.invoke(ScreenControlPacket.TYPE_SCROLL, lastN.first, lastN.second, -delta)
+                                                        scrollAccum -= delta * 24f
+                                                    }
+                                                } else {
                                                     panOffset =
                                                         Offset(
-                                                            panOffset.x.coerceIn(-maxX, 0f),
-                                                            panOffset.y.coerceIn(-maxY, 0f),
+                                                            panOffset.x + d.x,
+                                                            panOffset.y + d.y,
                                                         )
+                                                    if (videoViewportSize.width > 0 && videoViewportSize.height > 0) {
+                                                        val maxX = videoViewportSize.width * (zoomScale - 1f)
+                                                        val maxY = videoViewportSize.height * (zoomScale - 1f)
+                                                        panOffset =
+                                                            Offset(
+                                                                panOffset.x.coerceIn(-maxX, 0f),
+                                                                panOffset.y.coerceIn(-maxY, 0f),
+                                                            )
+                                                    }
                                                 }
                                                 lastPos = p
                                                 pressed[0].consume()
