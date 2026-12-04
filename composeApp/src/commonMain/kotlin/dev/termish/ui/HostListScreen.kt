@@ -176,6 +176,7 @@ fun HostListScreen(
     onOpenScreen: (Host) -> Unit,
     onCloseAllSessions: (Host) -> Unit,
     onImportHosts: (List<Host>) -> Unit = {},
+    onOpenServices: (Host) -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
@@ -377,6 +378,7 @@ fun HostListScreen(
                             onOpenSftp = onOpenSftp,
                             onOpenScreenSession = onOpenScreenSession,
                             onCloseAllSessions = { onCloseAllSessions(host) },
+                            onServices = { onOpenServices(host) },
                         )
                     }
                 }
@@ -547,6 +549,7 @@ private fun HostCard(
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAllSessions: () -> Unit,
+    onServices: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     val sys = host.system.ifBlank { host.hostname }
@@ -675,6 +678,7 @@ private fun HostCard(
                         onOpenSftp = onOpenSftp,
                         onOpenScreenSession = onOpenScreenSession,
                         onCloseAll = onCloseAllSessions,
+                        onServices = onServices,
                     )
                 }
             }
@@ -694,6 +698,7 @@ private fun HostMoreMenu(
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAll: () -> Unit,
+    onServices: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     var open by remember { mutableStateOf(false) }
@@ -746,6 +751,14 @@ private fun HostMoreMenu(
                 onClick = {
                     open = false
                     onHerdr()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(s.hostsServices) },
+                leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onServices()
                 },
             )
             DropdownMenuItem(

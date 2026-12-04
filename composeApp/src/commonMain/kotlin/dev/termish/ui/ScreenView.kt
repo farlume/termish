@@ -454,8 +454,15 @@ fun ScreenContent(
                         // 回调经重组后却正常，因而表现为“手指失效、鼠标正常”。
                         .pointerInput(state, state.controlMode, state.touchpadMode, videoViewportSize) {
                             if (state.controlMode && state.touchpadMode) {
-                                // 触控板模式：单指滑动相对移动光标、轻点左键、双指轻点右键、双指滑动滚轮
+                                // 触控板模式：
+                                // - 单指滑动：相对移动光标
+                                // - 单指轻点：左键单击
+                                // - 双击第二下按住拖动 / 长按≥300ms拖动：左键拖拽窗口
+                                // - 双指轻点：右键菜单
+                                // - 双指垂直滑动：滚轮
+                                // - 三指上滑/左右滑：Mac 调度中心 / 切桌面
                                 val slop = viewConfiguration.touchSlop
+                                var lastTapUpTime = 0L
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
                                     val downTime = down.uptimeMillis
@@ -463,6 +470,13 @@ fun ScreenContent(
                                     var multi = false
                                     var moved = false
                                     var dragging = false
+                                    // 双击后第二下按住直接进入左键拖拽（macOS 触控板 Tap-and-drag）
+                                    if (downTime - lastTapUpTime in 1L..320L) {
+                                        dragging = true
+                                        moved = true
+                                        sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, state.cursorX, state.cursorY, 0)
+                                        ripple = RippleFx(down.position.x, down.position.y, rippleSeq++)
+                                    }
                                     var lastPos = down.position
                                     var prevCentroid = Offset.Zero
                                     var scrollAccum = 0f
@@ -477,12 +491,18 @@ fun ScreenContent(
                                         if (pressed.isEmpty()) {
                                             if (dragging) {
                                                 sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, state.cursorX, state.cursorY, 0)
-                                            } else if (!moved && !scrolled && !threeFired) {
-                                                if (multi) {
+                                                lastTapUpTime = 0L
+                                            } else if (multi) {
+                                                // 双指轻点 = 右键（不受两指落地微小时间差导致的单指 moved 影响）
+                                                if (!scrolled && !threeFired) {
                                                     sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, state.cursorX, state.cursorY, 0)
-                                                } else {
-                                                    sender?.invoke(ScreenControlPacket.TYPE_CLICK, state.cursorX, state.cursorY, 0)
                                                 }
+                                                lastTapUpTime = 0L
+                                            } else if (!moved && !scrolled && !threeFired) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_CLICK, state.cursorX, state.cursorY, 0)
+                                                lastTapUpTime = event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                                            } else {
+                                                lastTapUpTime = 0L
                                             }
                                             break
                                         }
@@ -541,11 +561,20 @@ fun ScreenContent(
                                             val ch = pressed[0]
                                             val p = ch.position
                                             val d = p - lastPos
-                                            if (!moved && d.getDistance() > slop) {
-                                                moved = true
-                                                if (ch.uptimeMillis - downTime >= 350L) {
+                                            val totalDist = (p - down.position).getDistance()
+                                            if (!moved && !dragging) {
+                                                if (ch.uptimeMillis - downTime >= 300L && totalDist <= slop * 1.5f) {
                                                     dragging = true
-                                                    sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN, state.cursorX, state.cursorY, 0)
+                                                    moved = true
+                                                    sender?.invoke(
+                                                        ScreenControlPacket.TYPE_VIRTUAL_LEFT_DOWN,
+                                                        state.cursorX,
+                                                        state.cursorY,
+                                                        0,
+                                                    )
+                                                    ripple = RippleFx(p.x, p.y, rippleSeq++)
+                                                } else if (totalDist > slop) {
+                                                    moved = true
                                                 }
                                             }
                                             if (moved) {
@@ -565,8 +594,9 @@ fun ScreenContent(
                                     }
                                 }
                             } else if (state.controlMode) {
-                                // 远程操作：单指轻点 = 左键点击，单指长按拖动 = 左键拖拽窗口，
-                                // 双指轻点 = 右键，双指捏合 = 缩放，双指垂直滑动 = 滚轮。
+                                // 远程操作（直触）：单指轻点 = 左键点击，单指长按拖动 = 左键拖拽窗口，
+                                // 双指轻点 = 右键（不发左键，避免触发 macOS 点击壁纸收起窗口），
+                                // 双指捏合 = 缩放，双指垂直滑动 = 滚轮。
                                 val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
@@ -587,21 +617,19 @@ fun ScreenContent(
                                     var prevDist = -1f
                                     var prevCentroid = Offset.Zero
                                     var scrollAccum = 0f
-                                    // 按下即左键 down（轻点 = down+up 点击；滑动 = 拖动画布，
-                                    // 长按后再滑动 = 远端窗口拖拽）
-                                    sender?.invoke(ScreenControlPacket.TYPE_DOWN, lastN.first, lastN.second, 0)
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.isEmpty()) {
                                             if (dragging) {
                                                 sender?.invoke(ScreenControlPacket.TYPE_VIRTUAL_LEFT_UP, lastN.first, lastN.second, 0)
-                                            } else {
-                                                sender?.invoke(ScreenControlPacket.TYPE_UP, lastN.first, lastN.second, 0)
-                                                if (everMulti && !pinched && !scrolled) {
+                                            } else if (everMulti) {
+                                                if (!pinched && !scrolled) {
                                                     val rc = toScreenNorm(prevCentroid, state)
                                                     sender?.invoke(ScreenControlPacket.TYPE_RIGHT_CLICK, rc.first, rc.second, 0)
                                                 }
+                                            } else if (!moved) {
+                                                sender?.invoke(ScreenControlPacket.TYPE_CLICK, lastN.first, lastN.second, 0)
                                             }
                                             break
                                         }

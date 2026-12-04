@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.23] - 2026-12-04
+
+### 新增与修复
+
+- **主机服务管理**：主机列表更多菜单新增「服务管理」入口，支持一站式查看宿主机远程画面服务、Herdr 与 Mosh 的安装/运行/权限状态，以及重启与带二次确认的卸载
+- **远程画面双指右键修复**：直触模式移除按下即发左键逻辑，避免双指点击桌面误触发 macOS 收起窗口；触控板模式双指轻点不再受两指落地时间差误杀，稳定弹出右键菜单
+- **触控板拖动优化**：新增 macOS 同款双击第二下按住拖动（Tap-and-drag），并放宽长按拖动抖动容差、补充抓起涟漪反馈
+
 ## [1.8.22] - 2026-12-04
 
 ### 修复与优化
@@ -820,7 +828,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.22...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.23...HEAD
+[1.8.23]: https://github.com/farlume/termish/compare/v1.8.22...v1.8.23
 [1.8.22]: https://github.com/farlume/termish/compare/v1.8.21...v1.8.22
 [1.8.21]: https://github.com/farlume/termish/compare/v1.8.20...v1.8.21
 [1.8.20]: https://github.com/farlume/termish/compare/v1.8.19...v1.8.20

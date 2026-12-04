@@ -176,6 +176,10 @@ private sealed interface Screen {
         val hostId: String?,
     ) : Screen
 
+    data class Services(
+        val host: Host,
+    ) : Screen
+
     /** 直接持有 controller 引用：会话由 SessionManager 管理，跨页面存活。 */
     data object Terminal : Screen
 }
@@ -1119,6 +1123,9 @@ fun AppRoot(repository: HostRepository) {
                                                         imported.forEach { repository.upsertHost(it) }
                                                         refreshHosts()
                                                     },
+                                                    onOpenServices = { host ->
+                                                        navigate(Screen.Services(host))
+                                                    },
                                                 )
 
                                             HomeTab.CONNECTIONS ->
@@ -1213,6 +1220,14 @@ fun AppRoot(repository: HostRepository) {
                                     }
                                 }
                             }
+                        }
+
+                        is Screen.Services -> {
+                            HostServicesScreen(
+                                host = s.host,
+                                repository = repository,
+                                onBack = ::navigateBack,
+                            )
                         }
 
                         is Screen.Edit -> {
