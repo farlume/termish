@@ -185,8 +185,8 @@ android {
         applicationId = "dev.termish.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 75
-        versionName = "1.8.37"
+        versionCode = 76
+        versionName = "1.8.38"
     }
     packaging {
         resources {

@@ -65,13 +65,15 @@ object HerdrCoreManager {
         val where: String = "",
     )
 
-    /** 解析 `hc ls --json` 输出（纯 Kotlin，可单测）。 */
+    /** 解析 `hc ls --json` 输出（纯 Kotlin，可单测）。允许前后有杂输出。 */
     fun parseHcListJson(raw: String): List<HerdrTerminalItem> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return emptyList()
         val start = trimmed.indexOf('{')
         if (start < 0) return emptyList()
-        val resp = json.decodeFromString<HcLsResponse>(trimmed.substring(start))
+        val end = trimmed.lastIndexOf('}')
+        if (end < start) return emptyList()
+        val resp = json.decodeFromString<HcLsResponse>(trimmed.substring(start, end + 1))
         return resp.terminals
             .filter { it.address.isNotBlank() }
             .map {

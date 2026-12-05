@@ -777,6 +777,11 @@ class SshSessionLibssh2(
                 }
                 if (!progressed) usleep(30_000u)
             }
+            if (!outEof || !errEof) {
+                // 到时仍未读完：显式失败，不返回可能被截断的内容
+                // （长输出如终端很多的 `hc ls --json` 被截断会变成无效 JSON）
+                return null
+            }
             CommandOutput(
                 stdout = outChunks.joinToString("") { it.decodeToString() },
                 stderr = errChunks.joinToString("") { it.decodeToString() },

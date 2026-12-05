@@ -195,11 +195,18 @@ class SshSessionSshj(
             // 输出）会让另一流阻塞到超时——只读 stdout 还会丢掉诊断信息
             val out = java.io.ByteArrayOutputStream()
             val err = java.io.ByteArrayOutputStream()
-            val outT = Thread { cmd.inputStream.copyTo(out) }.apply { start() }
-            val errT = Thread { cmd.errorStream.copyTo(err) }.apply { start() }
-            outT.join(10_000)
-            errT.join(10_000)
+            val outT = Thread { runCatching { cmd.inputStream.copyTo(out) } }.apply { start() }
+            val errT = Thread { runCatching { cmd.errorStream.copyTo(err) } }.apply { start() }
+            val deadline = System.currentTimeMillis() + timeoutMs
             cmd.join(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            // 命令退出后等两路读到 EOF：不能写死短超时，否则输出较长（如终端
+            // 很多时的 `hc ls --json`）会被截断成半截 JSON，被误判为无数据/卡住。
+            outT.join(maxOf(1L, deadline - System.currentTimeMillis()))
+            errT.join(maxOf(1L, deadline - System.currentTimeMillis()))
+            if (outT.isAlive || errT.isAlive) {
+                // 到时仍未读完：显式失败，不返回可能被截断的内容
+                return null
+            }
             CommandOutput(
                 stdout = out.toString(Charsets.UTF_8.name()),
                 stderr = err.toString(Charsets.UTF_8.name()),

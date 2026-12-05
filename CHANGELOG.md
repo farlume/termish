@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.38] - 2026-12-05
+
+### 修复
+
+- **修复 Herdr App 终端较多时列表卡住/被截断**：exec 输出读取不再固定 10 秒超时，改为跟随命令超时读到 EOF；未读完显式失败而非返回半截 JSON（Android/iOS），并容错解析前后杂输出
+
 ## [1.8.37] - 2026-12-05
 
 ### 修复
@@ -922,7 +928,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.37...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.38...HEAD
+[1.8.38]: https://github.com/farlume/termish/compare/v1.8.37...v1.8.38
 [1.8.37]: https://github.com/farlume/termish/compare/v1.8.36...v1.8.37
 [1.8.36]: https://github.com/farlume/termish/compare/v1.8.35...v1.8.36
 [1.8.35]: https://github.com/farlume/termish/compare/v1.8.34...v1.8.35
