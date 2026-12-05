@@ -221,6 +221,10 @@ fun TerminalScreen(
     pipHost: Host? = null,
     /** 小窗 ✕：关闭当前屏幕会话（由 AppRoot 销毁会话并移除条目）。 */
     onCloseScreenPip: () -> Unit = {},
+    /** 终端 Tab 栏正下方的可选内嵌栏（如 Herdr App 状态条）。 */
+    herdrBar: (@Composable () -> Unit)? = null,
+    /** 终端画布区域内嵌的 Herdr switch 面板（非全屏，保留顶部 Tab 栏）。 */
+    herdrOverlay: (@Composable () -> Unit)? = null,
 ) {
     val s = LocalAppStrings.current
     // 关闭 tab 前确认：x 太容易误触
@@ -381,18 +385,22 @@ fun TerminalScreen(
                 splitEnabled = splitEnabled,
                 onToggleSplit = { splitEnabled = !splitEnabled },
             )
-            if (secondaryTab != null) {
-                Row(Modifier.fillMaxSize()) {
-                    RenderTabContent(current, Modifier.weight(1f).fillMaxSize())
-                    Box(
-                        Modifier
-                            .size(width = 1.dp, height = 2000.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant),
-                    )
-                    RenderTabContent(secondaryTab, Modifier.weight(1f).fillMaxSize())
+            herdrBar?.invoke()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (secondaryTab != null) {
+                    Row(Modifier.fillMaxSize()) {
+                        RenderTabContent(current, Modifier.weight(1f).fillMaxSize())
+                        Box(
+                            Modifier
+                                .size(width = 1.dp, height = 2000.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        RenderTabContent(secondaryTab, Modifier.weight(1f).fillMaxSize())
+                    }
+                } else {
+                    RenderTabContent(current, Modifier.fillMaxSize())
                 }
-            } else {
-                RenderTabContent(current, Modifier.fillMaxSize())
+                herdrOverlay?.invoke()
             }
         }
 

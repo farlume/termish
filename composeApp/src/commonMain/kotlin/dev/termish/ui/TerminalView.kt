@@ -545,15 +545,17 @@ fun TerminalView(
                                         inertiaScope.launch {
                                             var vel = startV
                                             var accum = 0f
+                                            // TUI 鼠标协议 1 格滚轮通常滚 3 行，按 3 * cellH 折算保持 1:1 跟手
+                                            val wheelStep = currentCellH * 3f
                                             while (vel > 50f) {
                                                 val dt = 16f
                                                 accum += vel * dt / 1000f
-                                                val notches = (accum / currentCellH).toInt()
+                                                val notches = (accum / wheelStep).toInt()
                                                 if (notches != 0) {
                                                     repeat(kotlin.math.abs(notches)) {
                                                         sendMouseEvent(btn, wc, wheelRow, release = false)
                                                     }
-                                                    accum -= notches * currentCellH
+                                                    accum -= notches * wheelStep
                                                 }
                                                 vel *= 0.94f
                                                 delay(16)
@@ -599,11 +601,13 @@ fun TerminalView(
                                 sentMotion = true
                             }
                         }
-                        // 单指纵向位移 → 滚轮（每 cellH 一档），落点跟随手指当前位置
+                        // 单指纵向位移 → 滚轮（TUI 1 格滚轮通常滚 3 行，每 3 * cellH 一档保持 1:1 跟手），
+                        // 落点跟随手指当前位置
                         if (!multiTouch) {
                             scrollAccumY += dy
                             if (vertical == true) {
-                                val notches = (scrollAccumY / currentCellH).toInt()
+                                val wheelStep = currentCellH * 3f
+                                val notches = (scrollAccumY / wheelStep).toInt()
                                 if (notches != 0) {
                                     val btn = if (notches > 0) 64 else 65
                                     val (wc, wr) = pointerCell(change.position)
@@ -615,7 +619,7 @@ fun TerminalView(
                                     repeat(kotlin.math.abs(notches)) {
                                         sendMouseEvent(btn, wc, wheelRow, release = false)
                                     }
-                                    scrollAccumY -= notches * currentCellH
+                                    scrollAccumY -= notches * wheelStep
                                     sentWheel = true
                                 }
                             }

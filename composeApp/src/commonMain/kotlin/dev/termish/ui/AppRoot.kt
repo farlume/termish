@@ -1133,7 +1133,7 @@ fun AppRoot(repository: HostRepository) {
                                                     },
                                                     onOpenHerdrApp = { host ->
                                                         herdrAppHost = host
-                                                        herdrSwitchOpen = true
+                                                        herdrSwitchOpen = false
                                                         val existing =
                                                             sessionManager.sessions.firstOrNull {
                                                                 it.host.id == host.id &&
@@ -1146,11 +1146,14 @@ fun AppRoot(repository: HostRepository) {
                                                             currentTab = SessionTab.Terminal(existing)
                                                             navigate(Screen.Terminal)
                                                         } else {
+                                                            val autoAttachCmd =
+                                                                "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; " +
+                                                                    "ADDR=\$(hc ls --json 2>/dev/null | sed -n 's/.*\"address\":\"\\([^\"]*\\)\".*/\\1/p' | head -n1); " +
+                                                                    "if [ -n \"\$ADDR\" ]; then exec hc attach \"\$ADDR\"; else exec hc; fi"
                                                             val initialHost =
                                                                 host.copy(
                                                                     name = "${host.name.ifBlank { host.hostname }} · Herdr",
-                                                                    startupCommand =
-                                                                        "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; exec hc",
+                                                                    startupCommand = autoAttachCmd,
                                                                 )
                                                             openHostTerminal(initialHost, TerminalLaunchMode.SHELL)
                                                         }
@@ -1324,243 +1327,247 @@ fun AppRoot(repository: HostRepository) {
                                         h.startupCommand.contains("hc attach") || h.startupCommand.contains("exec hc")
                                     } == true
                                 val activeHerdrHost = herdrAppHost?.takeIf { it.id == currentHost.id } ?: currentHost
-                                Column(Modifier.fillMaxSize()) {
-                                    if (isHerdrAppSession) {
-                                        HerdrInlineStatusBar(
-                                            title =
-                                                herdrActiveTitle.ifEmpty {
-                                                    currentHost.name.ifBlank { currentHost.hostname }
-                                                },
-                                            subtitle = herdrActiveSubtitle.ifEmpty { "herdr-core" },
-                                            onSwitch = {
-                                                herdrAppHost = activeHerdrHost
-                                                herdrSwitchOpen = true
-                                            },
-                                        )
-                                    }
-                                    Box(Modifier.weight(1f)) {
-                                        TerminalScreen(
-                                            tabs = tabs,
-                                            current = current,
-                                            theme = terminalTheme,
-                                            settings = settings,
-                                            repository = repository,
-                                            onBack = {
-                                                // 返回优先弹 tab 历史（SFTP/屏幕 → 回到上一个终端 tab），
-                                                // 栈空才回首页
-                                                val prevId = tabHistory.removeLastOrNull()
-                                                val target = prevId?.let { id -> allTabs.firstOrNull { it.id == id } }
-                                                if (target != null && target.id != currentTab?.id) {
-                                                    currentTab = target
-                                                } else {
-                                                    // 页面退出动画仍会渲染终端约 120ms；此时清空会让
-                                                    // current 回退到 allTabs.firstOrNull()，第二个 tab
-                                                    // 离场时就闪出第一个 tab。保留选中项直到下次入口覆盖。
-                                                    refreshHosts()
-                                                    navigateBack()
+                                TerminalScreen(
+                                    tabs = tabs,
+                                    current = current,
+                                    theme = terminalTheme,
+                                    settings = settings,
+                                    repository = repository,
+                                    onBack = {
+                                        // 返回优先弹 tab 历史（SFTP/屏幕 → 回到上一个终端 tab），
+                                        // 栈空才回首页
+                                        val prevId = tabHistory.removeLastOrNull()
+                                        val target = prevId?.let { id -> allTabs.firstOrNull { it.id == id } }
+                                        if (target != null && target.id != currentTab?.id) {
+                                            currentTab = target
+                                        } else {
+                                            // 页面退出动画仍会渲染终端约 120ms；此时清空会让
+                                            // current 回退到 allTabs.firstOrNull()，第二个 tab
+                                            // 离场时就闪出第一个 tab。保留选中项直到下次入口覆盖。
+                                            refreshHosts()
+                                            navigateBack()
+                                        }
+                                    },
+                                    onSwitchTab = { it ->
+                                        // 手动点 tab 是平级切换，不写返回历史；只有“文件管理”等
+                                        // 功能入口显式进入二级 tab 时才由入口记录来源。否则
+                                        // Terminal → SFTP → Terminal 会把两边都压栈，返回来回跳。
+                                        currentTab = it
+                                    },
+                                    onAddSession = {
+                                        val c =
+                                            sessionManager.open(currentHost, settings.autoReconnect) {
+                                                hosts = repository.listHosts()
+                                            }
+                                        pendingNavigate = c
+                                    },
+                                    onCloseTab = { tab ->
+                                        when (tab) {
+                                            is SessionTab.Terminal -> sessionManager.remove(tab.controller)
+                                            is SessionTab.Sftp -> {
+                                                sessionManager.sftpSessions
+                                                    .firstOrNull { it.session === tab.session }
+                                                    ?.let { sessionManager.closeSftp(it) }
+                                            }
+                                            is SessionTab.Screen -> {
+                                                val entry = screenSessions.firstOrNull { it.session === tab.session }
+                                                if (entry != null) {
+                                                    entry.session?.close()
+                                                    screenSessions.remove(entry)
                                                 }
-                                            },
-                                            onSwitchTab = { it ->
-                                                // 手动点 tab 是平级切换，不写返回历史；只有“文件管理”等
-                                                // 功能入口显式进入二级 tab 时才由入口记录来源。否则
-                                                // Terminal → SFTP → Terminal 会把两边都压栈，返回来回跳。
-                                                currentTab = it
-                                            },
-                                            onAddSession = {
-                                                val c =
-                                                    sessionManager.open(currentHost, settings.autoReconnect) {
-                                                        hosts = repository.listHosts()
+                                            }
+                                        }
+                                        // 清理历史栈中失效的 tab id（已关闭的会话）
+                                        val liveIds =
+                                            (
+                                                sessionManager.sessions
+                                                    .map { SessionTab.Terminal(it) } +
+                                                    sessionManager.sftpSessions
+                                                        .map { SessionTab.Sftp(it.host, it.session, it.uiState) } +
+                                                    screenSessions.map {
+                                                        SessionTab.Screen(
+                                                            it.host,
+                                                            it.ownerSessionId,
+                                                            it.session,
+                                                            it.uiState,
+                                                        )
                                                     }
-                                                pendingNavigate = c
-                                            },
-                                            onCloseTab = { tab ->
-                                                when (tab) {
-                                                    is SessionTab.Terminal -> sessionManager.remove(tab.controller)
-                                                    is SessionTab.Sftp -> {
-                                                        sessionManager.sftpSessions
-                                                            .firstOrNull { it.session === tab.session }
-                                                            ?.let { sessionManager.closeSftp(it) }
-                                                    }
-                                                    is SessionTab.Screen -> {
-                                                        val entry = screenSessions.firstOrNull { it.session === tab.session }
-                                                        if (entry != null) {
-                                                            entry.session?.close()
-                                                            screenSessions.remove(entry)
-                                                        }
-                                                    }
+                                            ).map { it.id }
+                                                .toSet()
+                                        tabHistory.removeAll { it !in liveIds }
+                                        val remaining =
+                                            (
+                                                sessionManager.sessions
+                                                    .map { SessionTab.Terminal(it) } +
+                                                    sessionManager.sftpSessions
+                                                        .map { SessionTab.Sftp(it.host, it.session, it.uiState) }
+                                            ).firstOrNull { it.id != tab.id }
+                                        currentTab = remaining
+                                        if (remaining == null) {
+                                            refreshHosts()
+                                            navigateBack()
+                                        }
+                                    },
+                                    onOpenSftpPicker = { sftpPickerVisible = true },
+                                    // 文件管理：直接对当前主机建 SFTP 会话并切到 SFTP tab
+                                    // （复用 connectSftp 全流程：认证弹窗 / 主机密钥 / 断线重连）
+                                    onOpenSftpForHost = connectSftp,
+                                    // 收藏夹：读取持久化收藏，弹列表跳转（无收藏则提示）
+                                    onOpenFavorites = { host ->
+                                        val favs = repository.loadFavorites(host.id)
+                                        if (favs.isEmpty()) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    appStrings.sftpExt.favoritesEmpty,
+                                                )
+                                            }
+                                        } else {
+                                            favoritesDialog = host to favs
+                                        }
+                                    },
+                                    // 屏幕：建推流会话并切到屏幕 tab
+                                    onOpenScreen = openScreen,
+                                    // 屏幕推流服务安装（引导卡片按钮）：流式日志 → 装完重建会话重连
+                                    onInstallScreenService = installScreenService,
+                                    // 屏幕重连（就地全屏）：按主机重建会话
+                                    onReconnectScreenForHost = reconnectScreenForHost,
+                                    // 全屏帧率/画质切换：SSH 写远端 relay 配置 → 重建会话生效。
+                                    // ⚠️ 档位必须设置在【重建后的新 uiState】上：重建（establishScreen）
+                                    // 会创建新 ScreenUiState（默认档位），设在旧对象上会被替换掉，
+                                    // 右上角数字永远不变（用户反馈）
+                                    onStreamConfigChange = streamConfigChange,
+                                    // 屏幕断线重连：重建会话替换 tab
+                                    onReconnectScreen = { tab ->
+                                        scope.launch {
+                                            try {
+                                                establishScreen(tab.host) { session, uiState ->
+                                                    val existingEntry =
+                                                        screenSessions.firstOrNull { it.host.id == tab.host.id }
+                                                    existingEntry?.session?.close()
+                                                    screenSessions.removeAll { it.host.id == tab.host.id }
+                                                    screenSessions.add(
+                                                        ScreenSessionEntry(
+                                                            tab.host,
+                                                            tab.ownerSessionId,
+                                                            session,
+                                                            uiState,
+                                                            existingEntry?.createdAt
+                                                                ?: Clock.System.now().toEpochMilliseconds(),
+                                                        ),
+                                                    )
                                                 }
-                                                // 清理历史栈中失效的 tab id（已关闭的会话）
-                                                val liveIds =
-                                                    (
-                                                        sessionManager.sessions
-                                                            .map { SessionTab.Terminal(it) } +
-                                                            sessionManager.sftpSessions
-                                                                .map { SessionTab.Sftp(it.host, it.session, it.uiState) } +
-                                                            screenSessions.map {
-                                                                SessionTab.Screen(
-                                                                    it.host,
-                                                                    it.ownerSessionId,
-                                                                    it.session,
-                                                                    it.uiState,
-                                                                )
+                                            } catch (e: Exception) {
+                                                snackbarHostState.showSnackbar(
+                                                    appStrings.screen.connecting + " " + (e.message ?: ""),
+                                                )
+                                            }
+                                        }
+                                    },
+                                    // 终端页小窗：只显示**属于当前终端 tab** 的屏幕会话（切走即隐藏）
+                                    screenPip = pipEntry?.uiState,
+                                    screenFullscreenRequestHostId = screenFullscreenRequestHostId,
+                                    onScreenFullscreenRequestConsumed = {
+                                        screenFullscreenRequestHostId = null
+                                    },
+                                    // 屏幕会话自己的主机（全屏头部显示，不依赖 current tab）
+                                    pipHost = pipEntry?.host,
+                                    // 小窗 ✕：关闭当前屏幕会话（销毁推流 + 移除条目）
+                                    onCloseScreenPip = {
+                                        val ownerId = (current as? SessionTab.Terminal)?.controller?.sessionId
+                                        if (ownerId != null) {
+                                            val entry = screenSessions.firstOrNull { it.ownerSessionId == ownerId }
+                                            if (entry != null) {
+                                                entry.session?.close()
+                                                screenSessions.remove(entry)
+                                            }
+                                        }
+                                    },
+                                    // 收藏变更：SFTP 页增删收藏即落盘
+                                    onFavoritesChanged = { host, favs ->
+                                        repository.saveFavorites(host.id, favs)
+                                    },
+                                    // 浏览路径即时持久化：导航即保存（退后台保存为兜底）
+                                    onSftpPathChanged = { _, _ -> sessionManager.persistNow() },
+                                    // SFTP 断线重连：重建会话替换 tab（保留 uiState 的路径/列表）
+                                    onReconnectSftp = { tab ->
+                                        // session 可空（进程重启恢复条目）：host.id + 引用双重匹配，
+                                        // 避免多个 null-session 条目时错配
+                                        val entry =
+                                            sessionManager.sftpSessions.find {
+                                                it.host.id == tab.host.id && it.session === tab.session
+                                            }
+                                        scope.launch {
+                                            try {
+                                                establishSftp(tab.host) { newSession, token ->
+                                                    entry?.let { sessionManager.reconnectSftp(it, newSession, token) }
+                                                    currentTab = SessionTab.Sftp(tab.host, newSession, tab.uiState)
+                                                    // 重连成功：清除重连中/断开状态，SftpContent 继续用原路径浏览
+                                                    tab.uiState.reconnecting = false
+                                                    tab.uiState.disconnected = false
+                                                }
+                                            } catch (e: Exception) {
+                                                // 重连失败：保持 banner，用户可点按钮重试
+                                                tab.uiState.reconnecting = false
+                                                tab.uiState.loadError = e.message
+                                            }
+                                        }
+                                    },
+                                    herdrBar =
+                                        if (isHerdrAppSession) {
+                                            {
+                                                HerdrInlineStatusBar(
+                                                    title =
+                                                        herdrActiveTitle.ifEmpty {
+                                                            currentHost.name.ifBlank { currentHost.hostname }
+                                                        },
+                                                    subtitle = herdrActiveSubtitle,
+                                                    isSwitchOpen = herdrSwitchOpen,
+                                                    onSwitch = {
+                                                        herdrAppHost = activeHerdrHost
+                                                        herdrSwitchOpen = !herdrSwitchOpen
+                                                    },
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    herdrOverlay =
+                                        if (isHerdrAppSession && herdrSwitchOpen) {
+                                            {
+                                                HerdrSpacesScreen(
+                                                    host = activeHerdrHost,
+                                                    repository = repository,
+                                                    onAttach = { item ->
+                                                        herdrSwitchOpen = false
+                                                        herdrActiveTitle = "${item.spaceName} · ${item.tabName}"
+                                                        herdrActiveSubtitle = "${item.state} · ${item.agent}"
+                                                        val attachCmd = HerdrCoreManager.attachCommand(item.address)
+                                                        val existing =
+                                                            sessionManager.sessions.firstOrNull {
+                                                                it.host.id == activeHerdrHost.id &&
+                                                                    it.host.startupCommand == attachCmd
                                                             }
-                                                    ).map { it.id }
-                                                        .toSet()
-                                                tabHistory.removeAll { it !in liveIds }
-                                                val remaining =
-                                                    (
-                                                        sessionManager.sessions
-                                                            .map { SessionTab.Terminal(it) } +
-                                                            sessionManager.sftpSessions
-                                                                .map { SessionTab.Sftp(it.host, it.session, it.uiState) }
-                                                    ).firstOrNull { it.id != tab.id }
-                                                currentTab = remaining
-                                                if (remaining == null) {
-                                                    refreshHosts()
-                                                    navigateBack()
-                                                }
-                                            },
-                                            onOpenSftpPicker = { sftpPickerVisible = true },
-                                            // 文件管理：直接对当前主机建 SFTP 会话并切到 SFTP tab
-                                            // （复用 connectSftp 全流程：认证弹窗 / 主机密钥 / 断线重连）
-                                            onOpenSftpForHost = connectSftp,
-                                            // 收藏夹：读取持久化收藏，弹列表跳转（无收藏则提示）
-                                            onOpenFavorites = { host ->
-                                                val favs = repository.loadFavorites(host.id)
-                                                if (favs.isEmpty()) {
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            appStrings.sftpExt.favoritesEmpty,
-                                                        )
-                                                    }
-                                                } else {
-                                                    favoritesDialog = host to favs
-                                                }
-                                            },
-                                            // 屏幕：建推流会话并切到屏幕 tab
-                                            onOpenScreen = openScreen,
-                                            // 屏幕推流服务安装（引导卡片按钮）：流式日志 → 装完重建会话重连
-                                            onInstallScreenService = installScreenService,
-                                            // 屏幕重连（就地全屏）：按主机重建会话
-                                            onReconnectScreenForHost = reconnectScreenForHost,
-                                            // 全屏帧率/画质切换：SSH 写远端 relay 配置 → 重建会话生效。
-                                            // ⚠️ 档位必须设置在【重建后的新 uiState】上：重建（establishScreen）
-                                            // 会创建新 ScreenUiState（默认档位），设在旧对象上会被替换掉，
-                                            // 右上角数字永远不变（用户反馈）
-                                            onStreamConfigChange = streamConfigChange,
-                                            // 屏幕断线重连：重建会话替换 tab
-                                            onReconnectScreen = { tab ->
-                                                scope.launch {
-                                                    try {
-                                                        establishScreen(tab.host) { session, uiState ->
-                                                            val existingEntry =
-                                                                screenSessions.firstOrNull { it.host.id == tab.host.id }
-                                                            existingEntry?.session?.close()
-                                                            screenSessions.removeAll { it.host.id == tab.host.id }
-                                                            screenSessions.add(
-                                                                ScreenSessionEntry(
-                                                                    tab.host,
-                                                                    tab.ownerSessionId,
-                                                                    session,
-                                                                    uiState,
-                                                                    existingEntry?.createdAt
-                                                                        ?: Clock.System.now().toEpochMilliseconds(),
-                                                                ),
-                                                            )
+                                                        if (existing != null) {
+                                                            currentTab = SessionTab.Terminal(existing)
+                                                        } else {
+                                                            val attachedHost =
+                                                                activeHerdrHost.copy(
+                                                                    name = "${item.spaceName} · ${item.tabName}",
+                                                                    startupCommand = attachCmd,
+                                                                )
+                                                            openHostTerminal(attachedHost, TerminalLaunchMode.SHELL)
                                                         }
-                                                    } catch (e: Exception) {
-                                                        snackbarHostState.showSnackbar(
-                                                            appStrings.screen.connecting + " " + (e.message ?: ""),
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            // 终端页小窗：只显示**属于当前终端 tab** 的屏幕会话（切走即隐藏）
-                                            screenPip = pipEntry?.uiState,
-                                            screenFullscreenRequestHostId = screenFullscreenRequestHostId,
-                                            onScreenFullscreenRequestConsumed = {
-                                                screenFullscreenRequestHostId = null
-                                            },
-                                            // 屏幕会话自己的主机（全屏头部显示，不依赖 current tab）
-                                            pipHost = pipEntry?.host,
-                                            // 小窗 ✕：关闭当前屏幕会话（销毁推流 + 移除条目）
-                                            onCloseScreenPip = {
-                                                val ownerId = (current as? SessionTab.Terminal)?.controller?.sessionId
-                                                if (ownerId != null) {
-                                                    val entry = screenSessions.firstOrNull { it.ownerSessionId == ownerId }
-                                                    if (entry != null) {
-                                                        entry.session?.close()
-                                                        screenSessions.remove(entry)
-                                                    }
-                                                }
-                                            },
-                                            // 收藏变更：SFTP 页增删收藏即落盘
-                                            onFavoritesChanged = { host, favs ->
-                                                repository.saveFavorites(host.id, favs)
-                                            },
-                                            // 浏览路径即时持久化：导航即保存（退后台保存为兜底）
-                                            onSftpPathChanged = { _, _ -> sessionManager.persistNow() },
-                                            // SFTP 断线重连：重建会话替换 tab（保留 uiState 的路径/列表）
-                                            onReconnectSftp = { tab ->
-                                                // session 可空（进程重启恢复条目）：host.id + 引用双重匹配，
-                                                // 避免多个 null-session 条目时错配
-                                                val entry =
-                                                    sessionManager.sftpSessions.find {
-                                                        it.host.id == tab.host.id && it.session === tab.session
-                                                    }
-                                                scope.launch {
-                                                    try {
-                                                        establishSftp(tab.host) { newSession, token ->
-                                                            entry?.let { sessionManager.reconnectSftp(it, newSession, token) }
-                                                            currentTab = SessionTab.Sftp(tab.host, newSession, tab.uiState)
-                                                            // 重连成功：清除重连中/断开状态，SftpContent 继续用原路径浏览
-                                                            tab.uiState.reconnecting = false
-                                                            tab.uiState.disconnected = false
-                                                        }
-                                                    } catch (e: Exception) {
-                                                        // 重连失败：保持 banner，用户可点按钮重试
-                                                        tab.uiState.reconnecting = false
-                                                        tab.uiState.loadError = e.message
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
+                                                    },
+                                                    onBack = { herdrSwitchOpen = false },
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                )
                             }
                         }
                     }
-                }
-
-                // Herdr App（herdr-core）终端内嵌 switch 浮层
-                if (herdrSwitchOpen && herdrAppHost != null) {
-                    val targetHost = herdrAppHost!!
-                    HerdrSpacesScreen(
-                        host = targetHost,
-                        repository = repository,
-                        onAttach = { item ->
-                            herdrSwitchOpen = false
-                            herdrActiveTitle = "${item.spaceName} · ${item.tabName}"
-                            herdrActiveSubtitle = "${item.state} · ${item.agent} · ${item.address}"
-                            val attachCmd = HerdrCoreManager.attachCommand(item.address)
-                            val existing =
-                                sessionManager.sessions.firstOrNull {
-                                    it.host.id == targetHost.id && it.host.startupCommand == attachCmd
-                                }
-                            if (existing != null) {
-                                currentTab = SessionTab.Terminal(existing)
-                                navigate(Screen.Terminal)
-                            } else {
-                                val attachedHost =
-                                    targetHost.copy(
-                                        name = "${item.spaceName} · ${item.tabName}",
-                                        startupCommand = attachCmd,
-                                    )
-                                openHostTerminal(attachedHost, TerminalLaunchMode.SHELL)
-                            }
-                        },
-                        onBack = { herdrSwitchOpen = false },
-                    )
                 }
 
                 // New SFTP connection 覆盖层（盖在当前页面之上）

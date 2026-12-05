@@ -16,9 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -27,7 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -51,59 +48,62 @@ import dev.termish.data.HostRepository
 import kotlinx.coroutines.launch
 
 /**
- * 终端页顶部常驻的紧凑 Herdr 状态条（对齐 Herdr TUI 顶栏：`○ space · tab | switch`）。
+ * 终端页 Tab 栏正下方的超紧凑单行 Herdr 状态条（高约 32dp，高对比白字）。
  */
 @Composable
 fun HerdrInlineStatusBar(
     title: String,
     subtitle: String,
+    isSwitchOpen: Boolean = false,
     onSwitch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .background(Color(0xFF18181C))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(8.dp)
+                .size(7.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF10B981)),
         )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = if (subtitle.isNotEmpty()) "$title · $subtitle" else title,
+            color = Color.White.copy(alpha = 0.92f),
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        TextButton(onClick = onSwitch) {
-            Text("switch", fontFamily = FontFamily.Monospace)
-        }
+        Text(
+            text = if (isSwitchOpen) "close ×" else "switch",
+            color = if (isSwitchOpen) Color(0xFFF87171) else Color(0xFF34D399),
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            modifier =
+                Modifier
+                    .clip(
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(6.dp),
+                    ).background(Color.White.copy(alpha = 0.08f))
+                    .clickable(onClick = onSwitch)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
 }
 
 /**
- * 原生 Herdr App（herdr-core）Switch 浮层：
- * 嵌入在终端页内，点顶栏 `switch` 弹出，1 次点击原地 `hc attach` 切换终端，
- * 无需退出终端页，与 Mac 桌面端 Herdr.app 实时互通。
+ * 原生 Herdr App（herdr-core）Switch 面板：
+ * 嵌入在终端画布区域内（保留顶部 Tab 栏与底部工具栏，不占全屏），
+ * 1 次点击原地 `hc attach` 切换终端，与 Mac 桌面端 Herdr.app 实时互通。
  */
 @Composable
 fun HerdrSpacesScreen(
@@ -111,20 +111,21 @@ fun HerdrSpacesScreen(
     repository: HostRepository,
     onAttach: (HerdrTerminalItem) -> Unit,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var loading by remember { mutableStateOf(true) }
+    var terminals by remember(host.id) { mutableStateOf(HerdrCoreManager.cachedTerminals(host.id)) }
+    var loading by remember(host.id) { mutableStateOf(terminals.isEmpty()) }
     var installing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var terminals by remember { mutableStateOf<List<HerdrTerminalItem>>(emptyList()) }
     var newDialogCwd by remember { mutableStateOf<String?>(null) }
     var newCmd by remember { mutableStateOf("zsh") }
 
-    fun refresh() {
+    fun refresh(silent: Boolean = false) {
         scope.launch {
-            loading = true
+            if (!silent) loading = true
             error = null
             HerdrCoreManager
                 .listTerminals(host, repository)
@@ -134,164 +135,153 @@ fun HerdrSpacesScreen(
         }
     }
 
-    LaunchedEffect(host.id) { refresh() }
+    LaunchedEffect(host.id) { refresh(silent = terminals.isNotEmpty()) }
 
-    Scaffold(
-        topBar = {
-            TermishHeader(
-                title = "${host.name.ifBlank { host.hostname }} · Herdr App",
-                onBack = onBack,
-                actions = {
-                    IconButton(onClick = {
-                        newCmd = "zsh"
-                        newDialogCwd = "~"
-                    }) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color(0xFF121216)),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    loading && terminals.isEmpty() -> {
+                        CircularProgressIndicator(Modifier.align(Alignment.Center))
                     }
-                    IconButton(onClick = { if (!loading) refresh() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                    error != null && terminals.isEmpty() -> {
+                        val missingHc = error?.contains("未安装 herdr-core") == true
+                        Column(
+                            Modifier.align(Alignment.Center).padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            if (installing) {
+                                CircularProgressIndicator(Modifier.size(28.dp))
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (missingHc) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    installing = true
+                                                    HerdrCoreManager
+                                                        .installHerdrCore(host, repository)
+                                                        .onSuccess { snackbar.showSnackbar("herdr-core 安装完成") }
+                                                        .onFailure { snackbar.showSnackbar(it.message ?: "安装失败") }
+                                                    installing = false
+                                                    refresh()
+                                                }
+                                            },
+                                        ) {
+                                            Text("一键安装 herdr-core")
+                                        }
+                                    }
+                                    OutlinedButton(onClick = { refresh() }) {
+                                        Text(s.screen.reconnect)
+                                    }
+                                }
+                            }
+                        }
                     }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when {
-                loading && terminals.isEmpty() -> {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
-                }
-                error != null && terminals.isEmpty() -> {
-                    val missingHc = error?.contains("未安装 herdr-core") == true
-                    Column(
-                        Modifier.align(Alignment.Center).padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                        if (installing) {
-                            CircularProgressIndicator(Modifier.size(28.dp))
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (missingHc) {
-                                    OutlinedButton(
-                                        onClick = {
+                    else -> {
+                        val agents = remember(terminals) { terminals.filter { it.isCodingAgent } }
+                        val bySpace = remember(terminals) { terminals.groupBy { it.spaceName } }
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                        ) {
+                            if (agents.isNotEmpty()) {
+                                SwitchSectionHeader("agents")
+                                agents.forEach { item ->
+                                    SwitchTerminalRow(
+                                        title = item.spaceName,
+                                        subtitle = "${item.state} · ${item.agent} · ${item.address}",
+                                        state = item.state,
+                                        onClick = { onAttach(item) },
+                                        onKill = {
                                             scope.launch {
-                                                installing = true
                                                 HerdrCoreManager
-                                                    .installHerdrCore(host, repository)
-                                                    .onSuccess { snackbar.showSnackbar("herdr-core 安装完成") }
-                                                    .onFailure { snackbar.showSnackbar(it.message ?: "安装失败") }
-                                                installing = false
+                                                    .killTerminal(host, repository, item.address)
+                                                    .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
                                                 refresh()
                                             }
                                         },
-                                    ) {
-                                        Text("一键安装 herdr-core")
-                                    }
-                                }
-                                OutlinedButton(onClick = { refresh() }) {
-                                    Text(s.screen.reconnect)
+                                    )
                                 }
                             }
-                        }
-                    }
-                }
-                else -> {
-                    val agents = remember(terminals) { terminals.filter { it.isCodingAgent } }
-                    val bySpace = remember(terminals) { terminals.groupBy { it.spaceName } }
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
-                    ) {
-                        if (agents.isNotEmpty()) {
-                            SwitchSectionHeader("agents")
-                            agents.forEach { item ->
-                                SwitchTerminalRow(
-                                    title = item.spaceName,
-                                    subtitle = "${item.state} · ${item.agent} · ${item.address}",
-                                    state = item.state,
-                                    onClick = { onAttach(item) },
-                                    onKill = {
-                                        scope.launch {
-                                            HerdrCoreManager
-                                                .killTerminal(host, repository, item.address)
-                                                .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
-                                            refresh()
-                                        }
-                                    },
-                                )
-                            }
-                        }
 
-                        SwitchSectionHeader("spaces")
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    newCmd = "zsh"
-                                    newDialogCwd = "~"
-                                }.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "+ new workspace",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-
-                        bySpace.forEach { (spaceName, items) ->
-                            val spaceCwd = items.firstOrNull()?.cwd.orEmpty()
+                            SwitchSectionHeader("spaces")
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                                    .clickable {
+                                        newCmd = "zsh"
+                                        newDialogCwd = "~"
+                                    }.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    spaceName,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    "+ new workspace",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
                                 )
-                                TextButton(
-                                    onClick = {
-                                        newCmd = "zsh"
-                                        newDialogCwd = spaceCwd.ifEmpty { "~" }
-                                    },
-                                ) {
-                                    Text("+ new tab", fontFamily = FontFamily.Monospace)
-                                }
                             }
-                            items.forEach { item ->
-                                SwitchTerminalRow(
-                                    title = item.tabName,
-                                    subtitle = "${item.agent} · ${item.state} · ${item.address}",
-                                    state = item.state,
-                                    onClick = { onAttach(item) },
-                                    onKill = {
-                                        scope.launch {
-                                            HerdrCoreManager
-                                                .killTerminal(host, repository, item.address)
-                                                .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
-                                            refresh()
-                                        }
-                                    },
-                                )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+                            bySpace.forEach { (spaceName, items) ->
+                                val spaceCwd = items.firstOrNull()?.cwd.orEmpty()
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        spaceName,
+                                        color = Color.White.copy(alpha = 0.94f),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            newCmd = "zsh"
+                                            newDialogCwd = spaceCwd.ifEmpty { "~" }
+                                        },
+                                    ) {
+                                        Text("+ new tab", fontFamily = FontFamily.Monospace)
+                                    }
+                                }
+                                items.forEach { item ->
+                                    SwitchTerminalRow(
+                                        title = item.tabName,
+                                        subtitle = "${item.agent} · ${item.state} · ${item.address}",
+                                        state = item.state,
+                                        onClick = { onAttach(item) },
+                                        onKill = {
+                                            scope.launch {
+                                                HerdrCoreManager
+                                                    .killTerminal(host, repository, item.address)
+                                                    .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
+                                                refresh()
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))
     }
 
     newDialogCwd?.let { initialCwd ->
@@ -347,10 +337,10 @@ private fun SwitchSectionHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.labelMedium,
         fontFamily = FontFamily.Monospace,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = Color.White.copy(alpha = 0.55f),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 }
 
 @Composable
@@ -380,6 +370,7 @@ private fun SwitchTerminalRow(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
+                color = Color.White.copy(alpha = 0.92f),
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
@@ -389,7 +380,7 @@ private fun SwitchTerminalRow(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.62f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -398,10 +389,10 @@ private fun SwitchTerminalRow(
             Icon(
                 Icons.Filled.Close,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                tint = Color.White.copy(alpha = 0.55f),
                 modifier = Modifier.size(16.dp),
             )
         }
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 }

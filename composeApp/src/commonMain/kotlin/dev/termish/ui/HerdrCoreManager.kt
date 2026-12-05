@@ -42,6 +42,10 @@ object HerdrCoreManager {
         "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\""
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val cache = mutableMapOf<String, List<HerdrTerminalItem>>()
+
+    /** 读取上次成功拉取的终端列表缓存，用于 switch 面板秒开无转圈。 */
+    fun cachedTerminals(hostId: String): List<HerdrTerminalItem> = cache[hostId].orEmpty()
 
     @Serializable
     private data class HcLsResponse(
@@ -90,7 +94,7 @@ object HerdrCoreManager {
         val cmd = "$PATH_PREFIX; command -v hc >/dev/null 2>&1 || { echo 'HC_MISSING'; exit 1; }; hc ls --json"
         return runRemote(host, repository, cmd, timeoutMs = 15_000).mapCatching { out ->
             if (out.contains("HC_MISSING")) error("远端未安装 herdr-core (hc)")
-            parseHcListJson(out)
+            parseHcListJson(out).also { cache[host.id] = it }
         }
     }
 

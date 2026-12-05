@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [1.8.35] - 2026-12-05
+
+### 优化与修复
+
+- **Herdr App 交互与视觉打磨**：
+  - 点「Herdr App」默认直进远端第一个活跃终端，不再先弹选择页
+  - 紧凑单行状态条移至终端 Tab 栏正下方，高对比白字显示；`switch` 面板嵌入终端画布区域（非全屏）并移除冗余顶栏
+  - 新增按主机索引的内存缓存，再次打开 `switch` 面板零转圈秒开并后台静默刷新
+- **统一终端滑动灵敏度**：TUI 鼠标模式滚轮与惯性步长按 `3 * cellH` 折算，与本地回看保持一致的 1:1 跟手体验
+
 ## [1.8.34] - 2026-12-05
 
 ### 优化
@@ -899,7 +909,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.34...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.35...HEAD
+[1.8.35]: https://github.com/farlume/termish/compare/v1.8.34...v1.8.35
 [1.8.34]: https://github.com/farlume/termish/compare/v1.8.33...v1.8.34
 [1.8.33]: https://github.com/farlume/termish/compare/v1.8.32...v1.8.33
 [1.8.32]: https://github.com/farlume/termish/compare/v1.8.31...v1.8.32
