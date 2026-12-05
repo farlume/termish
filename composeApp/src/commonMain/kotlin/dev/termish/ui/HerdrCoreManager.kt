@@ -12,6 +12,8 @@ import dev.termish.ssh.SshConnection
 import dev.termish.ssh.SshSession
 import dev.termish.ssh.createSshSession
 import dev.termish.util.ioDispatcher
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -43,6 +45,8 @@ object HerdrCoreManager {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val cache = mutableMapOf<String, List<HerdrTerminalItem>>()
+    private val sessions = mutableMapOf<String, SshSession>()
+    private val sessionMutex = Mutex()
 
     /** 读取上次成功拉取的终端列表缓存，用于 switch 面板秒开无转圈。 */
     fun cachedTerminals(hostId: String): List<HerdrTerminalItem> = cache[hostId].orEmpty()
@@ -103,25 +107,31 @@ object HerdrCoreManager {
         repository: HostRepository,
         cwd: String,
         command: String,
-    ): Result<String> {
+    ): Result<List<HerdrTerminalItem>> {
         val safeCwd = cwd.trim().replace("'", "'\\''")
         val safeCmd = command.trim().ifEmpty { "zsh" }.replace("'", "'\\''")
-        val full =
+        val runPart =
             if (safeCwd.isNotEmpty()) {
-                "$PATH_PREFIX; hc run --bg \"cd '$safeCwd' && exec $safeCmd\""
+                "hc run --bg \"cd '$safeCwd' && exec $safeCmd\""
             } else {
-                "$PATH_PREFIX; hc run --bg '$safeCmd'"
+                "hc run --bg '$safeCmd'"
             }
-        return runRemote(host, repository, full, timeoutMs = 15_000)
+        val full = "$PATH_PREFIX; $runPart >/dev/null && hc ls --json"
+        return runRemote(host, repository, full, timeoutMs = 15_000).mapCatching { out ->
+            parseHcListJson(out).also { cache[host.id] = it }
+        }
     }
 
     suspend fun killTerminal(
         host: Host,
         repository: HostRepository,
         address: String,
-    ): Result<String> {
+    ): Result<List<HerdrTerminalItem>> {
         val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
-        return runRemote(host, repository, "$PATH_PREFIX; hc kill '$safe'", timeoutMs = 15_000)
+        val full = "$PATH_PREFIX; hc kill '$safe' >/dev/null 2>&1; hc ls --json"
+        return runRemote(host, repository, full, timeoutMs = 15_000).mapCatching { out ->
+            parseHcListJson(out).also { cache[host.id] = it }
+        }
     }
 
     suspend fun installHerdrCore(
@@ -134,6 +144,50 @@ object HerdrCoreManager {
         return runRemote(host, repository, cmd, timeoutMs = 120_000)
     }
 
+    private suspend fun openAuthOnlySession(
+        host: Host,
+        repository: HostRepository,
+    ): SshSession {
+        val settings = repository.loadSettings()
+        val password = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "password"))
+        val privateKey = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "privateKey"))
+        val conn =
+            SshConnection(
+                host = host.hostname,
+                port = host.port,
+                username = host.username,
+                password = password,
+                privateKeyPem = privateKey,
+                keepAliveSeconds = settings.keepaliveSeconds,
+                terminalType = settings.terminalType,
+                connectTimeoutMillis = 15_000,
+            )
+        val callbacks =
+            object : SshCallbacks {
+                override suspend fun onOutput(data: ByteArray) {}
+
+                override suspend fun onStderr(data: ByteArray) {}
+
+                override fun onExitStatus(status: Int) {}
+
+                override fun onClosed(reason: String?) {}
+
+                override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = null
+
+                override fun verifyHostKey(hostKey: HostKeyInfo): Boolean {
+                    val known = host.knownHostFingerprint
+                    return known == null || known == hostKey.fingerprintSha256
+                }
+            }
+        val session: SshSession = createSshSession(conn, callbacks)
+        session.connectAuthOnly() ?: run {
+            runCatching { session.close() }
+            error("SSH auth-only session unavailable")
+        }
+        return session
+    }
+
+    /** 复用按 host.id 常驻的已认证 SSH 连接执行 exec 通道，省去每次重新握手；断线自动重连一次。 */
     private suspend fun runRemote(
         host: Host,
         repository: HostRepository,
@@ -141,44 +195,22 @@ object HerdrCoreManager {
         timeoutMs: Long,
     ): Result<String> =
         withContext(ioDispatcher()) {
-            runCatching {
-                val settings = repository.loadSettings()
-                val password = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "password"))
-                val privateKey = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "privateKey"))
-                val conn =
-                    SshConnection(
-                        host = host.hostname,
-                        port = host.port,
-                        username = host.username,
-                        password = password,
-                        privateKeyPem = privateKey,
-                        keepAliveSeconds = settings.keepaliveSeconds,
-                        terminalType = settings.terminalType,
-                        connectTimeoutMillis = 15_000,
-                    )
-                val callbacks =
-                    object : SshCallbacks {
-                        override suspend fun onOutput(data: ByteArray) {}
-
-                        override suspend fun onStderr(data: ByteArray) {}
-
-                        override fun onExitStatus(status: Int) {}
-
-                        override fun onClosed(reason: String?) {}
-
-                        override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = null
-
-                        override fun verifyHostKey(hostKey: HostKeyInfo): Boolean {
-                            val known = host.knownHostFingerprint
-                            return known == null || known == hostKey.fingerprintSha256
-                        }
+            sessionMutex.withLock {
+                runCatching {
+                    val existing = sessions[host.id]
+                    if (existing != null) {
+                        val out = runCatching { existing.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
+                        if (out != null) return@runCatching out
+                        runCatching { existing.close() }
+                        sessions.remove(host.id)
                     }
-                val session: SshSession = createSshSession(conn, callbacks)
-                try {
-                    session.connectAuthOnly() ?: error("SSH auth-only session unavailable")
-                    session.runCommand(command, timeoutMs = timeoutMs) ?: error("Remote command failed")
-                } finally {
-                    runCatching { session.close() }
+                    val fresh = openAuthOnlySession(host, repository)
+                    sessions[host.id] = fresh
+                    fresh.runCommand(command, timeoutMs = timeoutMs) ?: run {
+                        runCatching { fresh.close() }
+                        sessions.remove(host.id)
+                        error("Remote command failed")
+                    }
                 }
             }
         }

@@ -205,8 +205,8 @@ fun HerdrSpacesScreen(
                                             scope.launch {
                                                 HerdrCoreManager
                                                     .killTerminal(host, repository, item.address)
+                                                    .onSuccess { terminals = it }
                                                     .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
-                                                refresh()
                                             }
                                         },
                                     )
@@ -269,8 +269,8 @@ fun HerdrSpacesScreen(
                                             scope.launch {
                                                 HerdrCoreManager
                                                     .killTerminal(host, repository, item.address)
+                                                    .onSuccess { terminals = it }
                                                     .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
-                                                refresh()
                                             }
                                         },
                                     )
@@ -314,8 +314,8 @@ fun HerdrSpacesScreen(
                         scope.launch {
                             HerdrCoreManager
                                 .spawnTerminal(host, repository, cwdInput, newCmd)
+                                .onSuccess { terminals = it }
                                 .onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
-                            refresh()
                         }
                     },
                 ) {

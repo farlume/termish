@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.8.36] - 2026-12-05
+
+### 优化与修复
+
+- **Herdr App 响应提速**：`HerdrCoreManager` 按主机复用常驻已认证 SSH 连接（断线自动重连），并将新建/关闭终端与刷新列表合并为单条命令，消除重复 SSH 握手延迟
+- **恢复老终端 TUI 滚轮丝滑手感**：将 TUI 鼠标模式滚轮与惯性步长恢复为 `1 * cellH`
+
 ## [1.8.35] - 2026-12-05
 
 ### 优化与修复
@@ -909,7 +916,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.35...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.36...HEAD
+[1.8.36]: https://github.com/farlume/termish/compare/v1.8.35...v1.8.36
 [1.8.35]: https://github.com/farlume/termish/compare/v1.8.34...v1.8.35
 [1.8.34]: https://github.com/farlume/termish/compare/v1.8.33...v1.8.34
 [1.8.33]: https://github.com/farlume/termish/compare/v1.8.32...v1.8.33
