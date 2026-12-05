@@ -120,7 +120,7 @@ fun HerdrSpacesScreen(
     var loading by remember(host.id) { mutableStateOf(terminals.isEmpty()) }
     var installing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var newDialogCwd by remember { mutableStateOf<String?>(null) }
+    var newDialogTarget by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
     var newCmd by remember { mutableStateOf("zsh") }
 
     fun refresh(silent: Boolean = false) {
@@ -219,7 +219,7 @@ fun HerdrSpacesScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         newCmd = "zsh"
-                                        newDialogCwd = "~"
+                                        newDialogTarget = Triple(null, "~", "1")
                                     }.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -253,7 +253,12 @@ fun HerdrSpacesScreen(
                                     TextButton(
                                         onClick = {
                                             newCmd = "zsh"
-                                            newDialogCwd = spaceCwd.ifEmpty { "~" }
+                                            newDialogTarget =
+                                                Triple(
+                                                    spaceName,
+                                                    spaceCwd.ifEmpty { "~" },
+                                                    "tab ${items.size + 1}",
+                                                )
                                         },
                                     ) {
                                         Text("+ new tab", fontFamily = FontFamily.Monospace)
@@ -284,13 +289,34 @@ fun HerdrSpacesScreen(
         SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))
     }
 
-    newDialogCwd?.let { initialCwd ->
+    newDialogTarget?.let { (fixedSpace, initialCwd, initialTab) ->
+        var spaceInput by remember(fixedSpace, initialCwd) { mutableStateOf(fixedSpace.orEmpty()) }
+        var tabInput by remember(initialTab) { mutableStateOf(initialTab) }
         var cwdInput by remember(initialCwd) { mutableStateOf(initialCwd) }
         AlertDialog(
-            onDismissRequest = { newDialogCwd = null },
-            title = { Text("新建 Herdr 终端") },
+            onDismissRequest = { newDialogTarget = null },
+            title = {
+                Text(if (fixedSpace != null) "在 $fixedSpace 新建 Tab" else "新建 Workspace")
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (fixedSpace == null) {
+                        OutlinedTextField(
+                            value = spaceInput,
+                            onValueChange = { spaceInput = it },
+                            label = { Text("空间名（留空默认取目录名）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = tabInput,
+                            onValueChange = { tabInput = it },
+                            label = { Text("Tab 名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedTextField(
                         value = cwdInput,
                         onValueChange = { cwdInput = it },
@@ -310,11 +336,17 @@ fun HerdrSpacesScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        newDialogCwd = null
+                        newDialogTarget = null
                         scope.launch {
                             HerdrCoreManager
-                                .spawnTerminal(host, repository, cwdInput, newCmd)
-                                .onSuccess { terminals = it }
+                                .spawnTerminal(
+                                    host = host,
+                                    repository = repository,
+                                    cwd = cwdInput,
+                                    command = newCmd,
+                                    spaceName = fixedSpace ?: spaceInput,
+                                    tabName = tabInput,
+                                ).onSuccess { terminals = it }
                                 .onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
                         }
                     },
@@ -323,7 +355,7 @@ fun HerdrSpacesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { newDialogCwd = null }) {
+                TextButton(onClick = { newDialogTarget = null }) {
                     Text(s.terminalCancel)
                 }
             },

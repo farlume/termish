@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [1.8.37] - 2026-12-05
+
+### 修复
+
+- **修复 Herdr App 新建 Workspace / Tab 归属**：改用 `hc run --bg --keep --cwd ... --label 'where=<空间名> / <tab名>'`，支持在 `+ new workspace` 自定义空间名、`+ new tab` 精准挂到当前空间下
+
 ## [1.8.36] - 2026-12-05
 
 ### 优化与修复
@@ -916,7 +922,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.36...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.37...HEAD
+[1.8.37]: https://github.com/farlume/termish/compare/v1.8.36...v1.8.37
 [1.8.36]: https://github.com/farlume/termish/compare/v1.8.35...v1.8.36
 [1.8.35]: https://github.com/farlume/termish/compare/v1.8.34...v1.8.35
 [1.8.34]: https://github.com/farlume/termish/compare/v1.8.33...v1.8.34

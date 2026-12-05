@@ -107,15 +107,26 @@ object HerdrCoreManager {
         repository: HostRepository,
         cwd: String,
         command: String,
+        spaceName: String = "",
+        tabName: String = "1",
     ): Result<List<HerdrTerminalItem>> {
-        val safeCwd = cwd.trim().replace("'", "'\\''")
+        val trimmedCwd = cwd.trim()
+        val safeCwd = trimmedCwd.replace("'", "'\\''")
         val safeCmd = command.trim().ifEmpty { "zsh" }.replace("'", "'\\''")
-        val runPart =
-            if (safeCwd.isNotEmpty()) {
-                "hc run --bg \"cd '$safeCwd' && exec $safeCmd\""
-            } else {
-                "hc run --bg '$safeCmd'"
+        val resolvedSpace =
+            spaceName
+                .trim()
+                .ifEmpty { trimmedCwd.trimEnd('/').substringAfterLast('/').ifEmpty { "~" } }
+                .replace("'", "'\\''")
+        val resolvedTab = tabName.trim().ifEmpty { "1" }.replace("'", "'\\''")
+        val cwdFlag =
+            when {
+                trimmedCwd.isEmpty() || trimmedCwd == "~" -> ""
+                trimmedCwd.startsWith("~/") -> " --cwd \"\$HOME/${safeCwd.removePrefix("~/")}\""
+                else -> " --cwd '$safeCwd'"
             }
+        val labelFlag = " --label 'where=$resolvedSpace / $resolvedTab'"
+        val runPart = "hc run --bg --keep$cwdFlag$labelFlag '$safeCmd'"
         val full = "$PATH_PREFIX; $runPart >/dev/null && hc ls --json"
         return runRemote(host, repository, full, timeoutMs = 15_000).mapCatching { out ->
             parseHcListJson(out).also { cache[host.id] = it }
