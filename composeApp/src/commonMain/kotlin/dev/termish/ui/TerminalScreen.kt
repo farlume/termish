@@ -580,13 +580,13 @@ private fun TerminalBody(
     var activeSearchIndex by remember(controller) { mutableIntStateOf(0) }
     var searchScrollSeq by remember(controller) { mutableIntStateOf(0) }
     val searchMatches =
-        remember(searchOpen, searchQuery, controller.frame) {
-            if (searchOpen && searchQuery.isNotEmpty()) {
+        if (searchOpen && searchQuery.isNotEmpty()) {
+            remember(controller, searchQuery, controller.frame) {
                 dev.termish.term.TerminalSearch
                     .search(controller.buffer, searchQuery)
-            } else {
-                emptyList()
             }
+        } else {
+            emptyList()
         }
     LaunchedEffect(searchOpen, searchQuery) {
         if (searchOpen && searchMatches.isNotEmpty()) {

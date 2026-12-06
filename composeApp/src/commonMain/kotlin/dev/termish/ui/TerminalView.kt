@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -48,9 +49,12 @@ import dev.termish.term.TerminalSearch
 import dev.termish.term.TerminalSearchMatch
 import dev.termish.term.TerminalTapTarget
 import dev.termish.ui.theme.TerminalTheme
+import dev.termish.util.LocalTerminalFont
 import dev.termish.util.cjkFontFamily
 import dev.termish.util.decodeImage
 import dev.termish.util.monospaceFontFamily
+import kotlin.math.pow
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -144,7 +148,7 @@ private class LineText(
  *  每帧最昂贵的部分。只有可见行会被绘制，LRU 容量取可见屏数倍即可。
  *  整体失效由外层 remember(style, wideStyle, theme) 负责（字号/主题变化即重建）。 */
 private class LineTextCache(
-    private val capacity: Int = 256,
+    private val capacity: Int = 512,
 ) {
     private class Entry(
         val version: Long,
@@ -175,6 +179,100 @@ private class LineTextCache(
             }
         }
     }
+}
+
+/** 宽字符字形缓存键：21 位 Unicode 码点 + 32 位 ARGB + 1 位粗体 = 54 位无碰撞 Long。 */
+internal fun wideGlyphCacheKey(
+    codePoint: Int,
+    fgArgb: Int,
+    bold: Boolean,
+): Long =
+    ((codePoint.toLong() and 0x1FFFFFL) shl 33) or
+        ((fgArgb.toLong() and 0xFFFFFFFFL) shl 1) or
+        (if (bold) 1L else 0L)
+
+/** 宽字符（CJK/全角）单字形布局 LRU 缓存：备用屏滚屏原地重写整屏行时，
+ *  行缓存必然失效；Pad 大屏单帧有数千汉字，逐字复用 TextLayoutResult 可避免主线程卡死。 */
+private class WideGlyphCache(
+    private val capacity: Int = 2048,
+) {
+    private val map = LinkedHashMap<Long, TextLayoutResult>()
+
+    fun get(key: Long): TextLayoutResult? {
+        val v = map.remove(key) ?: return null
+        map[key] = v
+        return v
+    }
+
+    fun put(
+        key: Long,
+        layout: TextLayoutResult,
+    ) {
+        map.remove(key)
+        map[key] = layout
+        if (map.size > capacity) {
+            val it = map.keys.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+}
+
+private const val MAX_WHEEL_NOTCHES_PER_EVENT = 6
+private const val MAX_INERTIA_VELOCITY_PX_S = 3600f
+private const val MAX_INERTIA_DURATION_MS = 550L
+private const val MAX_INERTIA_NOTCHES = 24
+
+internal fun encodeMouseEvent(
+    btn: Int,
+    col: Int,
+    row: Int,
+    cols: Int,
+    rows: Int,
+    release: Boolean,
+    mouseSgr: Boolean,
+    mouseUrxvt: Boolean,
+): ByteArray {
+    val c = (col + 1).coerceIn(1, cols.coerceAtLeast(1))
+    val r = (row + 1).coerceIn(1, rows.coerceAtLeast(1))
+    return if (mouseUrxvt) {
+        "\u001b[$btn;$c;$r${if (release) "m" else "M"}".encodeToByteArray()
+    } else if (mouseSgr) {
+        "\u001b[<$btn;$c;$r${if (release) "m" else "M"}".encodeToByteArray()
+    } else {
+        if (c > 223 || r > 223) return ByteArray(0)
+        val b = if (release) 3 else btn
+        byteArrayOf(
+            0x1b,
+            '['.code.toByte(),
+            'M'.code.toByte(),
+            (32 + b).toByte(),
+            (32 + c).toByte(),
+            (32 + r).toByte(),
+        )
+    }
+}
+
+internal fun encodeMouseWheelBatch(
+    btn: Int,
+    col: Int,
+    row: Int,
+    cols: Int,
+    rows: Int,
+    count: Int,
+    mouseSgr: Boolean,
+    mouseUrxvt: Boolean,
+): ByteArray {
+    if (count <= 0) return ByteArray(0)
+    val single = encodeMouseEvent(btn, col, row, cols, rows, release = false, mouseSgr = mouseSgr, mouseUrxvt = mouseUrxvt)
+    if (single.isEmpty() || count == 1) return single
+    val out = ByteArray(single.size * count)
+    for (k in 0 until count) {
+        single.copyInto(out, destinationOffset = k * single.size)
+    }
+    return out
 }
 
 private fun currentStartAbs(
@@ -223,7 +321,7 @@ fun TerminalView(
     searchScrollSeq: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 2048)
 
     var scrollOffset by remember { mutableStateOf(0) }
     val decodedImages = remember(controller) { mutableMapOf<Long, ImageBitmap?>() }
@@ -247,13 +345,14 @@ fun TerminalView(
         onDispose { inertiaScope.cancel() }
     }
 
+    val terminalFont = LocalTerminalFont.current
     val fontFamily = monospaceFontFamily()
     val cjkFont = cjkFontFamily()
     // 目标列数模式：字形宽度与字号成线性关系，用 12sp 参考测量反算所需字号
     // 注意：不能用 fontFamily 做键——monospaceFontFamily() 每次组合都返回新实例，
-    // 用它做键会导致这里和下面的 sample 每帧重算。
+    // 用它做键会导致这里和下面的 sample/缓存 每帧重算或失效。统一用 terminalFont 枚举做键。
     val effectiveFontSizeSp =
-        remember(canvasSize.width, targetCols, fontSizeSp) {
+        remember(canvasSize.width, targetCols, fontSizeSp, terminalFont) {
             if (targetCols > 0 && canvasSize.width > 0) {
                 val ref = textMeasurer.measure("0".repeat(16), TextStyle(fontFamily = fontFamily, fontSize = 12.sp))
                 val refCellW = ref.size.width.toFloat() / 16f
@@ -281,13 +380,13 @@ fun TerminalView(
         }
 
     val fontSize = effectiveFontSizeSp.sp
-    val style = TextStyle(fontFamily = fontFamily, fontSize = fontSize)
+    val style = remember(effectiveFontSizeSp, terminalFont) { TextStyle(fontFamily = fontFamily, fontSize = fontSize) }
     // JetBrains Mono 不含 CJK 字形：宽字符（中文/日韩/全角/emoji）改用 cjkFontFamily()
     // （iOS 显式加载 PingFang SC，其他平台走系统回退），避免缺字显示成豆腐块/乱码。
     // 格宽仍按 JetBrains Mono 度量，宽字符天然占 2 格。
-    val wideStyle = style.copy(fontFamily = cjkFont)
+    val wideStyle = remember(effectiveFontSizeSp, terminalFont) { style.copy(fontFamily = cjkFont) }
     // 用较长采样串测单格宽度：避免小字号下单字符宽度像素取整带来的累积误差
-    val sample = remember(effectiveFontSizeSp) { textMeasurer.measure("0".repeat(16), style) }
+    val sample = remember(effectiveFontSizeSp, terminalFont) { textMeasurer.measure("0".repeat(16), style) }
     val cellW = (sample.size.width.toFloat() / 16f).coerceAtLeast(1f)
     val cellH = (sample.size.height.toFloat() * 1.2f).coerceAtLeast(1f)
     val textTop = (cellH - sample.size.height) / 2f
@@ -298,7 +397,7 @@ fun TerminalView(
     val currentCellH by rememberUpdatedState(cellH)
 
     // 按 (ARGB, bold, 窄/宽字体) 缓存 TextStyle，避免每帧每个 run 都 style.copy
-    val textStyleCache = remember(style, wideStyle) { HashMap<Long, TextStyle>() }
+    val textStyleCache = remember(effectiveFontSizeSp, terminalFont) { HashMap<Long, TextStyle>() }
 
     fun cachedTextStyle(
         base: TextStyle,
@@ -319,14 +418,29 @@ fun TerminalView(
     val uriHandler = LocalUriHandler.current
 
     // 行级文本渲染缓存：键 (identity, version) 已随 COW/增量拷贝保证「内容变则
-    // version 变」；style/theme 变化时 remember 重建整体失效。命中时重绘只是
-    // 回放 TextLayoutResult，滚动时整屏平移几乎全部命中。
-    val lineTextCache = remember(style, wideStyle, theme) { LineTextCache() }
+    // version 变」；字号/字体/主题变化时 remember 重建整体失效。
+    val lineTextCache = remember(effectiveFontSizeSp, terminalFont, theme) { LineTextCache() }
+    val wideGlyphCache = remember(effectiveFontSizeSp, terminalFont) { WideGlyphCache() }
 
-    // 测量一行的全部文本 run：窄字符按 (fg, attrs) 连续成 run，宽字符单独测量。
+    fun measureWideGlyph(
+        codePoint: Int,
+        fgColor: Color,
+        bold: Boolean,
+    ): TextLayoutResult {
+        val key = wideGlyphCacheKey(codePoint, fgColor.toArgb(), bold)
+        return wideGlyphCache.get(key)
+            ?: textMeasurer
+                .measure(
+                    codePointToString(codePoint),
+                    cachedTextStyle(wideStyle, fgColor, bold),
+                ).also { wideGlyphCache.put(key, it) }
+    }
+
+    // 测量一行的全部文本 run：窄字符按 (fg, attrs) 连续成 run，宽字符逐字走字形缓存。
     // 与下方背景/下划线 pass 的遍历规则保持一致。
     fun measureLineText(line: TerminalLine): LineText {
         val runs = ArrayList<CachedTextRun>()
+        val sb = StringBuilder()
         var i = 0
         while (i < buffer.cols) {
             val cell = line.cells[i]
@@ -338,11 +452,18 @@ fun TerminalView(
                 i++
                 continue
             }
+            if (cell.width == 2) {
+                val (fgColor, _) = cellColors(cell, theme)
+                val bold = cell.attrs and CellAttr.BOLD != 0
+                runs.add(CachedTextRun(measureWideGlyph(cell.codePoint, fgColor, bold), i * cellW))
+                i += 2
+                continue
+            }
 
             val (fgColor, _) = cellColors(cell, theme)
             val runStyle = cachedTextStyle(style, fgColor, cell.attrs and CellAttr.BOLD != 0)
             var j = i
-            val sb = StringBuilder()
+            sb.setLength(0)
             while (j < buffer.cols) {
                 val c2 = line.cells[j]
                 if (c2.isWideTail || c2.fg != cell.fg || c2.attrs != cell.attrs) break
@@ -354,25 +475,7 @@ fun TerminalView(
             if (sb.isNotEmpty()) {
                 runs.add(CachedTextRun(textMeasurer.measure(sb.toString(), runStyle), i * cellW))
             }
-            // 宽字符单独测量
-            if (j < buffer.cols && !line.cells[j].isWideTail && line.cells[j].width == 2) {
-                val wide = line.cells[j]
-                runs.add(
-                    CachedTextRun(
-                        textMeasurer.measure(
-                            codePointToString(wide.codePoint),
-                            cachedTextStyle(
-                                wideStyle,
-                                cellColors(wide, theme).first,
-                                wide.attrs and CellAttr.BOLD != 0,
-                            ),
-                        ),
-                        j * cellW,
-                    ),
-                )
-                j += 2
-            }
-            i = j
+            i = if (j > i) j else i + 1
         }
         return LineText(runs)
     }
@@ -385,28 +488,38 @@ fun TerminalView(
         row: Int,
         release: Boolean,
     ) {
-        val c = (col + 1).coerceIn(1, buffer.cols)
-        val r = (row + 1).coerceIn(1, buffer.rows)
-        if (buffer.mouseUrxvt) {
-            // urxvt 1015：CSI b;x;y M/m，无私有前缀
-            controller.sendBytes("\u001b[$btn;$c;$r${if (release) "m" else "M"}".encodeToByteArray())
-        } else if (buffer.mouseSgr) {
-            controller.sendText("\u001b[<$btn;$c;$r${if (release) "m" else "M"}")
-        } else {
-            // X10：按下发按钮号，释放发 3；坐标 32 偏移字节，上限 223
-            if (c > 223 || r > 223) return
-            val b = if (release) 3 else btn
-            controller.sendBytes(
-                byteArrayOf(
-                    0x1b,
-                    '['.code.toByte(),
-                    'M'.code.toByte(),
-                    (32 + b).toByte(),
-                    (32 + c).toByte(),
-                    (32 + r).toByte(),
-                ),
+        val bytes =
+            encodeMouseEvent(
+                btn = btn,
+                col = col,
+                row = row,
+                cols = buffer.cols,
+                rows = buffer.rows,
+                release = release,
+                mouseSgr = buffer.mouseSgr,
+                mouseUrxvt = buffer.mouseUrxvt,
             )
-        }
+        if (bytes.isNotEmpty()) controller.sendBytes(bytes)
+    }
+
+    fun sendMouseWheelBatch(
+        btn: Int,
+        col: Int,
+        row: Int,
+        count: Int,
+    ) {
+        val bytes =
+            encodeMouseWheelBatch(
+                btn = btn,
+                col = col,
+                row = row,
+                cols = buffer.cols,
+                rows = buffer.rows,
+                count = count,
+                mouseSgr = buffer.mouseSgr,
+                mouseUrxvt = buffer.mouseUrxvt,
+            )
+        if (bytes.isNotEmpty()) controller.sendBytes(bytes)
     }
 
     fun pointerCell(pos: Offset): Pair<Int, Int> =
@@ -509,7 +622,15 @@ fun TerminalView(
                         val event = awaitPointerEvent()
                         // 第二根手指参与 → 切换为鼠标拖拽语义
                         if (event.changes.count { it.pressed } > 1) multiTouch = true
-                        val change = event.changes.firstOrNull { it.id == downId } ?: continue
+                        val change = event.changes.firstOrNull { it.id == downId }
+                        if (change == null) {
+                            // 指针因防误触/系统手势取消从事件列表消失：补发释放并退出，防永久死循环
+                            if (downSent) {
+                                val (uc, ur) = pointerCell(lastPos)
+                                sendMouseEvent(0, uc, ur, release = true)
+                            }
+                            break
+                        }
                         // 以 pressed 状态判断结束而非 changedToUp()：极快的点击可能被 Compose
                         // 合并为单帧（down+up 同帧时 previousPressed=false，changedToUp 永不成立），
                         // 否则释放事件丢失、手势循环卡死，后续点击全被吞。
@@ -524,8 +645,8 @@ fun TerminalView(
                                 sendMouseEvent(0, uc, ur, release = false)
                                 sendMouseEvent(0, uc, ur, release = true)
                             } else {
-                                // 纵向滚轮手势：按手指抬起速度补惯性滚轮（衰减），
-                                // 方向与滑动一致，落点固定在手最后位置（钳到第 1 行起）
+                                // 纵向滚轮手势：按手指抬起速度补惯性滚轮（基于真实流逝时间衰减，
+                                // 并限制初速度、总时长与总档位，避免大屏掉帧时无限雪崩发包）
                                 val velocityY =
                                     if (recent.size >= 2) {
                                         val newest = recent.last()
@@ -539,24 +660,37 @@ fun TerminalView(
                                     val btn = if (velocityY > 0f) 64 else 65
                                     val (wc, wr) = pointerCell(lastPos)
                                     val wheelRow = maxOf(wr, 1)
-                                    val startV = kotlin.math.abs(velocityY)
+                                    val startV = kotlin.math.abs(velocityY).coerceAtMost(MAX_INERTIA_VELOCITY_PX_S)
                                     inertiaJob?.cancel()
                                     inertiaJob =
                                         inertiaScope.launch {
                                             var vel = startV
                                             var accum = 0f
-                                            while (vel > 50f) {
-                                                val dt = 16f
-                                                accum += vel * dt / 1000f
-                                                val notches = (accum / currentCellH).toInt()
-                                                if (notches != 0) {
-                                                    repeat(kotlin.math.abs(notches)) {
-                                                        sendMouseEvent(btn, wc, wheelRow, release = false)
-                                                    }
-                                                    accum -= notches * currentCellH
-                                                }
-                                                vel *= 0.94f
+                                            var totalSent = 0
+                                            val startMark = TimeSource.Monotonic.markNow()
+                                            var lastMark = startMark
+                                            while (
+                                                vel > 50f &&
+                                                buffer.mouseTracking > 0 &&
+                                                totalSent < MAX_INERTIA_NOTCHES &&
+                                                startMark.elapsedNow().inWholeMilliseconds < MAX_INERTIA_DURATION_MS
+                                            ) {
                                                 delay(16)
+                                                val nowMark = TimeSource.Monotonic.markNow()
+                                                val dtMs = (nowMark - lastMark).inWholeMilliseconds.coerceIn(8L, 64L)
+                                                lastMark = nowMark
+                                                accum += vel * dtMs / 1000f
+                                                val rawNotches = (accum / currentCellH).toInt()
+                                                if (rawNotches != 0) {
+                                                    val remaining = MAX_INERTIA_NOTCHES - totalSent
+                                                    val toSend = rawNotches.coerceAtMost(MAX_WHEEL_NOTCHES_PER_EVENT).coerceAtMost(remaining)
+                                                    if (toSend > 0) {
+                                                        sendMouseWheelBatch(btn, wc, wheelRow, toSend)
+                                                        totalSent += toSend
+                                                    }
+                                                    accum -= rawNotches * currentCellH
+                                                }
+                                                vel *= 0.94f.pow(dtMs / 16f)
                                             }
                                         }
                                 }
@@ -599,23 +733,22 @@ fun TerminalView(
                                 sentMotion = true
                             }
                         }
-                        // 单指纵向位移 → 滚轮（每 cellH 一档，保持高频丝滑），落点跟随手指当前位置
+                        // 单指纵向位移 → 滚轮（每 cellH 一档，同帧合并为单次 SSH 写包并限流），落点跟随手指当前位置
                         if (!multiTouch) {
                             scrollAccumY += dy
                             if (vertical == true) {
-                                val notches = (scrollAccumY / currentCellH).toInt()
-                                if (notches != 0) {
-                                    val btn = if (notches > 0) 64 else 65
+                                val rawNotches = (scrollAccumY / currentCellH).toInt()
+                                if (rawNotches != 0) {
+                                    val clamped = rawNotches.coerceIn(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT)
+                                    val btn = if (clamped > 0) 64 else 65
                                     val (wc, wr) = pointerCell(change.position)
                                     // 快速上滑到顶部时，最后一批滚轮会落在第 0 行——桌面布局下那是
                                     // herdr 的 tab 栏，每个滚轮都会切一次 tab（表现为松手后疯狂切 tab）。
                                     // 滚轮钳制到第 1 行起：pane 区完全可滚，chrome 永不接收滚轮；
                                     // 点击切 tab 走 Down/Up 路径，不受影响。
                                     val wheelRow = maxOf(wr, 1)
-                                    repeat(kotlin.math.abs(notches)) {
-                                        sendMouseEvent(btn, wc, wheelRow, release = false)
-                                    }
-                                    scrollAccumY -= notches * currentCellH
+                                    sendMouseWheelBatch(btn, wc, wheelRow, kotlin.math.abs(clamped))
+                                    scrollAccumY -= rawNotches * currentCellH
                                     sentWheel = true
                                 }
                             }

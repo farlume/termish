@@ -516,4 +516,27 @@ class TerminalEmulatorTest {
         e.writeText("\u001b]2;unfinished-osc\u0018\u001b[3;1HOK3")
         assertEquals("OK3", b.lineText(2))
     }
+
+    @Test
+    fun synchronizedOutput2026AndDecrqm() {
+        val replies = mutableListOf<String>()
+        val (e, b) = emu(20, 5)
+        e.onResponse = { replies += it.decodeToString() }
+
+        assertEquals(false, b.synchronizedOutput)
+        e.writeText("\u001b[?2026\$p")
+        assertEquals("\u001b[?2026;2\$y", replies.last())
+
+        e.writeText("\u001b[?2026h")
+        assertEquals(true, b.synchronizedOutput)
+        e.writeText("\u001b[?2026\$p")
+        assertEquals("\u001b[?2026;1\$y", replies.last())
+
+        e.writeText("\u001b[?2026l")
+        assertEquals(false, b.synchronizedOutput)
+
+        // RIS 全复位必须清除同步更新标记
+        e.writeText("\u001b[?2026h\u001bc")
+        assertEquals(false, b.synchronizedOutput)
+    }
 }

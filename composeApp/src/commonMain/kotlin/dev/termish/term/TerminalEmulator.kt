@@ -548,6 +548,7 @@ class TerminalEmulator(
                     buffer.mouseUrxvt = set
                     if (set) buffer.mouseSgr = false
                 }
+                private && p == 2026 -> buffer.synchronizedOutput = set
             }
         }
     }
@@ -590,6 +591,7 @@ class TerminalEmulator(
         buffer.mouseUrxvt = false
         buffer.focusEvents = false
         buffer.alternateScroll = false
+        buffer.synchronizedOutput = false
         buffer.cursorStyle = 0
         buffer.cursorColor = DEFAULT_CURSOR
         buffer.currentLink = null
@@ -670,6 +672,7 @@ class TerminalEmulator(
                     1007 -> if (buffer.alternateScroll) 1 else 2
                     1015 -> if (buffer.mouseUrxvt) 1 else 2
                     2004 -> if (buffer.bracketedPaste) 1 else 2
+                    2026 -> if (buffer.synchronizedOutput) 1 else 2
                     else -> 0
                 }
             } else {

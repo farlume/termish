@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [1.8.40] - 2026-12-06
+
+### 修复与优化
+
+- **修复 Android 平板大屏（如 `200×120`）来回滑动卡死**：
+  - 搜索栏关闭时不再读取 `controller.frame`，消除每次终端输出与光标闪烁触发的整页重组；样式与文本缓存改按稳定键 `remember`，不再因字体族新建实例反复清空
+  - `rememberTextMeasurer` 缓存扩容至 `2048`，新增 54-bit 无碰撞宽字符字形 LRU 缓存 `WideGlyphCache(2048)` 并扩容 `LineTextCache(512)`，大幅降低备用屏大屏中文重绘的主线程耗时
+  - 同帧滚轮事件合并批量发送并限流，惯性滚轮改按真实耗时衰减且限制初速度、总时长与总档位；修复指针消失时鼠标手势循环永不退出的卡死隐患
+  - 支持 DEC 2026 同步更新（`\x1b[?2026h/l` 与 DECRQM），整屏重绘期间暂缓刷新（48ms 超时兜底），避免半帧撕裂与多余重绘
+
 ## [1.8.39] - 2026-12-06
 
 ### 修复
@@ -936,7 +946,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.39...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.40...HEAD
+[1.8.40]: https://github.com/farlume/termish/compare/v1.8.39...v1.8.40
 [1.8.39]: https://github.com/farlume/termish/compare/v1.8.38...v1.8.39
 [1.8.38]: https://github.com/farlume/termish/compare/v1.8.37...v1.8.38
 [1.8.37]: https://github.com/farlume/termish/compare/v1.8.36...v1.8.37

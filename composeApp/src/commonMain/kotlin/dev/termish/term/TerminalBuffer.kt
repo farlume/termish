@@ -154,6 +154,9 @@ class TerminalBuffer(
     /** DECSET 1015：urxvt 鼠标坐标格式（与 SGR 1006 互斥）。 */
     var mouseUrxvt: Boolean = false
 
+    /** DECSET 2026：同步更新（TUI 整帧重绘期间暂缓刷新，防半帧撕裂与多余重绘）。 */
+    var synchronizedOutput: Boolean = false
+
     /** OSC 8 当前超链接目标；OSC 8;; 结束链接时置 null。 */
     var currentLink: String? = null
 

@@ -201,6 +201,10 @@ class TerminalController(
         /** 主线程批量消费单帧预算：抽干同帧到达的输出后一次性触发重绘，
          *  避免小包洪泛时每包一次 frame 抖动；到预算即让出主线程。 */
         private const val OUTPUT_BATCH_BUDGET_MS = 8
+
+        /** DEC 2026 同步更新（?2026h…l）最大暂缓刷新时长：合并大屏整帧重绘，
+         *  同时兜底远端异常漏发 ?2026l 时不卡死画面。 */
+        private const val SYNC_OUTPUT_MAX_HOLD_MS = 48L
     }
 
     // ---- 传输通道（connector 读写；close 时统一释放）----
@@ -358,11 +362,35 @@ class TerminalController(
         // 输出消费循环：只在主线程动 buffer。批量抽干同帧到达的输出再统一重绘；
         // 持续洪泛时 receiveCatching 不挂起，必须显式 yield 让 Compose 有机会绘制。
         scope.launch(Dispatchers.Main) {
+            var pendingSyncFrame = false
+            var syncHoldStartMs = 0L
             while (true) {
-                val first = outputQueue.receiveCatching().getOrNull() ?: break
+                val first =
+                    if (pendingSyncFrame) {
+                        val remaining = (SYNC_OUTPUT_MAX_HOLD_MS - (nowMs() - syncHoldStartMs)).coerceAtLeast(1L)
+                        val r = withTimeoutOrNull(remaining) { outputQueue.receiveCatching() }
+                        if (r == null) {
+                            // 远端长时间未发 ?2026l：超时兜底强制刷新，不永久扣帧
+                            pendingSyncFrame = false
+                            syncHoldStartMs = 0L
+                            frame++
+                            yield()
+                            continue
+                        }
+                        val chunk = r.getOrNull()
+                        if (chunk == null) {
+                            frame++
+                            break
+                        }
+                        chunk
+                    } else {
+                        outputQueue.receiveCatching().getOrNull() ?: break
+                    }
                 // mosh 已接管显示：丢弃引导通道迟到字节（含已在队列中的），
                 // 防止写在 mosh 状态之上永久残留
                 if (moshDisplayTakeover) {
+                    pendingSyncFrame = false
+                    syncHoldStartMs = 0L
                     frame++
                     yield()
                     continue
@@ -382,8 +410,24 @@ class TerminalController(
                 } catch (t: Throwable) {
                     TermLog.e("term") { "emulator.write 异常，丢弃该批次续跑: ${t.stackTraceToString()}" }
                 }
-                frame++
-                yield()
+                if (buffer.synchronizedOutput) {
+                    val now = nowMs()
+                    if (!pendingSyncFrame) {
+                        pendingSyncFrame = true
+                        syncHoldStartMs = now
+                    }
+                    if (now - syncHoldStartMs >= SYNC_OUTPUT_MAX_HOLD_MS) {
+                        pendingSyncFrame = false
+                        syncHoldStartMs = 0L
+                        frame++
+                        yield()
+                    }
+                } else {
+                    pendingSyncFrame = false
+                    syncHoldStartMs = 0L
+                    frame++
+                    yield()
+                }
             }
         }
     }
