@@ -8,9 +8,11 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.Buffer
 import net.schmizz.sshj.common.DisconnectReason
@@ -52,11 +54,12 @@ class SshSessionSshj(
     // 单线程写调度器：既避免在主线程做 socket 写（Android 会抛 NetworkOnMainThreadException），又保证输入顺序
     private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-    // 单线程读调度器：stdout/stderr 两个 reader 若并发回调 onOutput/onStderr，
-    // 会同时进入无锁的 TerminalEmulator 状态机（转义序列被打断、UTF-8 跨块错乱），
-    // 必须串行喂给上层。onOutput/onStderr 是挂起回调（可做背压），在 reader
-    // 协程里调用，挂起时释放本调度器线程
-    private val readerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    // 串行回调锁：保证 stdout/stderr 不会并发进入上层回调。
+    // 注意：绝不可用 limitedParallelism(1) 把 stdout.read / stderr.read / channel.join
+    // 绑到同一线程——PTY 会话的 stderr 永久阻塞不产出，一旦 stdout 在背压（如高速输出
+    // 填满 outputQueue）时挂起让出唯一线程，stderr.read 会立刻霸占该线程直至通道关闭，
+    // 导致 stdout 永久饿死（画面卡死、输入输出全无响应）。各路阻塞读必须运行在独立 IO 线程。
+    private val callbackMutex = Mutex()
 
     private val closed =
         java.util.concurrent.atomic
@@ -529,38 +532,59 @@ class SshSessionSshj(
     // ---------- 数据收发 ----------
 
     private fun startReaders(sh: Session.Shell) {
-        scope.launch(readerDispatcher) {
-            try {
-                val buf = ByteArray(64 * 1024)
-                val input = sh.inputStream
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    if (n > 0) callbacks.onOutput(buf.copyOf(n))
+        startStreamReaders(
+            stdout = sh.inputStream,
+            stderr = sh.errorStream,
+            awaitClose = {
+                try {
+                    (sh as? AbstractChannel)?.join()
+                } catch (_: Exception) {
+                    // 通道可能以断开结束
+                    while ((sh as? AbstractChannel)?.isOpen == true) Thread.sleep(50)
                 }
-            } catch (_: Exception) {
+            },
+        )
+    }
+
+    internal fun startStreamReaders(
+        stdout: java.io.InputStream,
+        stderr: java.io.InputStream?,
+        awaitClose: () -> Unit,
+    ) {
+        val outJob =
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = stdout.read(buf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            val chunk = buf.copyOf(n)
+                            callbackMutex.withLock { callbacks.onOutput(chunk) }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
             }
-        }
-        scope.launch(readerDispatcher) {
+        scope.launch(Dispatchers.IO) {
             try {
-                val err = sh.errorStream ?: return@launch
+                val err = stderr ?: return@launch
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = err.read(buf)
                     if (n < 0) break
-                    if (n > 0) callbacks.onStderr(buf.copyOf(n))
+                    if (n > 0) {
+                        val chunk = buf.copyOf(n)
+                        callbackMutex.withLock { callbacks.onStderr(chunk) }
+                    }
                 }
             } catch (_: Exception) {
             }
         }
-        scope.launch(readerDispatcher) {
-            // 等待通道关闭，报告退出状态
-            try {
-                (sh as? AbstractChannel)?.join()
-            } catch (_: Exception) {
-                // 通道可能以断开结束
-                while ((sh as? AbstractChannel)?.isOpen == true) delay(50)
-            }
+        scope.launch(Dispatchers.IO) {
+            // 等待通道关闭，报告退出状态；先给 stdout 短暂窗口抽干尾部字节
+            awaitClose()
+            withTimeoutOrNull(500L) { outJob.join() }
             handleClosed()
         }
     }

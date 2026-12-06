@@ -88,9 +88,18 @@ object HerdrCoreManager {
     }
 
     /** 生成在 Termish 终端内 attach 到指定 herdr-core 终端的启动命令。 */
-    fun attachCommand(address: String): String {
+    fun attachCommand(
+        address: String,
+        observe: Boolean = false,
+    ): String {
         val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
-        return "$PATH_PREFIX; exec hc attach '$safe'"
+        val flag = if (observe) " --observe" else ""
+        // attach 退出（被另一客户端接管 / 链路抖动 / 终端被关）时自动重连，
+        // 不把 shell exec 掉；退出原因打印出来便于排查。
+        // 带 --history 1000：主屏终端（zsh/bash 等）一进来就有本地 scrollback 可划，
+        // 备用屏 TUI（pi 等）在切入备用屏后走自身鼠标滚轮，互不冲突。
+        return "$PATH_PREFIX; while :; do hc attach$flag --history 1000 '$safe'; " +
+            "echo \"[attach exited: \$?] reattaching in 1s...\"; sleep 1; done"
     }
 
     suspend fun listTerminals(
@@ -101,6 +110,31 @@ object HerdrCoreManager {
         return runRemote(host, repository, cmd, timeoutMs = 15_000).mapCatching { out ->
             if (out.contains("HC_MISSING")) error("远端未安装 herdr-core (hc)")
             parseHcListJson(out).also { cache[host.id] = it }
+        }
+    }
+
+    @Serializable
+    private data class HcReadResponse(
+        val text: String = "",
+    )
+
+    /**
+     * 读取终端当前屏 + 历史文本（`hc read --json --lines N`）。
+     * attach 会进备用屏（没有本地 scrollback），所以回看历史走这条只读通道。
+     */
+    suspend fun readTerminal(
+        host: Host,
+        repository: HostRepository,
+        address: String,
+        lines: Int = 800,
+    ): Result<String> {
+        val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
+        val cmd = "$PATH_PREFIX; hc read --json --lines $lines '$safe'"
+        return runRemote(host, repository, cmd, timeoutMs = 15_000).mapCatching { out ->
+            val start = out.indexOf('{')
+            val end = out.lastIndexOf('}')
+            if (start < 0 || end < start) return@mapCatching ""
+            json.decodeFromString<HcReadResponse>(out.substring(start, end + 1)).text
         }
     }
 

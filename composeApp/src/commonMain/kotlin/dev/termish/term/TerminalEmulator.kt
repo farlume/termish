@@ -124,6 +124,12 @@ class TerminalEmulator(
     // ---------- 状态机 ----------
 
     private fun feedCodePoint(cp: Int) {
+        // CAN (0x18) / SUB (0x1A)：ECMA-48 / VT100 规定立即中止任何未完结的转义序列回到 GROUND；
+        // hc attach 重绘前会发 \x18\x1b[!p，若不处理，半截 OSC/DCS/APC 会锁死状态机吞掉后续输出。
+        if (cp == 0x18 || cp == 0x1A) {
+            state = State.GROUND
+            return
+        }
         when (state) {
             State.GROUND -> ground(cp)
             State.ESCAPE -> escape(cp)
@@ -371,8 +377,11 @@ class TerminalEmulator(
                     n1(p, 0) - 1,
                     (p.getOrNull(1) ?: buffer.rows) - 1,
                 )
-            's'.code -> buffer.saveCursor()
-            'u'.code -> buffer.restoreCursor()
+            // SCOSC/SCORC 仅限无私有前缀、无中间字节的 CSI s / CSI u；
+            // 私有序列如 Kitty 键盘协议（CSI = flags ; mode u / CSI > flags u / CSI < u / CSI ? u）
+            // 不可误当成恢复光标，否则会把光标从底部输入框瞬移回 (0,0)。
+            's'.code -> if (!isPrivate && intermediates.isEmpty()) buffer.saveCursor()
+            'u'.code -> if (!isPrivate && intermediates.isEmpty()) buffer.restoreCursor()
             'm'.code -> applySgr(p)
             'h'.code -> setModes(p, true, isPrivate)
             'l'.code -> setModes(p, false, isPrivate)

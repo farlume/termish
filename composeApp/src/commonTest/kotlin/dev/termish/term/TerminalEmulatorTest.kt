@@ -487,4 +487,33 @@ class TerminalEmulatorTest {
         e.writeText("x") // 随后写入不得崩溃
         assertEquals('x'.code, b.lineAt(2).cells[0].codePoint)
     }
+
+    @Test
+    fun kittyKeyboardProtocolDoesNotRestoreCursor() {
+        val (e, b) = emu(40, 27)
+        e.writeText("\u001b[?1049h") // 保存 (0,0) 并切入备用屏
+        e.writeText("\u001b[24;5H") // 光标移到底部输入框
+        assertEquals(23, b.cursorRow)
+        assertEquals(4, b.cursorCol)
+        // hc attach / pi 发出的 Kitty 键盘协议序列不得误触发 CSI u 恢复光标
+        e.writeText("\u001b[=7;1u\u001b[>1u\u001b[<u\u001b[?u")
+        assertEquals(23, b.cursorRow)
+        assertEquals(4, b.cursorCol)
+        // 标准无私有前缀的 CSI s / CSI u 仍正常工作
+        e.writeText("\u001b[s\u001b[1;1H\u001b[u")
+        assertEquals(23, b.cursorRow)
+        assertEquals(4, b.cursorCol)
+    }
+
+    @Test
+    fun canCancelsUnterminatedEscapeSequences() {
+        val (e, b) = emu(20, 5)
+        // 半截 DCS / APC / OSC 被 CAN (0x18) 中断后，后续文本和 CSI 必须正常渲染
+        e.writeText("\u001bPunfinished-dcs\u0018\u001b[1;1HOK1")
+        assertEquals("OK1", b.lineText(0))
+        e.writeText("\u001b_unfinished-apc\u0018\u001b[2;1HOK2")
+        assertEquals("OK2", b.lineText(1))
+        e.writeText("\u001b]2;unfinished-osc\u0018\u001b[3;1HOK3")
+        assertEquals("OK3", b.lineText(2))
+    }
 }

@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.8.39] - 2026-12-06
+
+### 修复
+
+- **修复高速输出导致 Android 终端冻屏/输入输出失效**：`SshSessionSshj` 取消将 `stdout.read`、`stderr.read` 与通道关闭等待挤在单线程调度器，避免背压挂起时阻塞的 `stderr.read` 永久饿死 `stdout`
+- **修复 Herdr App（`hc attach`）无法滑动与输入框被遮挡**：保留 TUI 鼠标滚轮上报、`hc attach` 默认带 `--history 1000` 回放主屏历史；`TerminalEmulator` 仅对无私有前缀的 `CSI s/u` 执行保存/恢复光标，避免 Kitty 键盘协议（`\x1b[=7;1u`）把光标拉回顶部；补齐 `CAN (0x18)` / `SUB (0x1A)` 中止残缺转义序列
+- **Herdr App 断线自动重连与只读镜像**：`hc attach` 异常退出后自动重连，长按终端条目可打开只读文本镜像回看历史
+
 ## [1.8.38] - 2026-12-05
 
 ### 修复
@@ -928,7 +936,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.38...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.39...HEAD
+[1.8.39]: https://github.com/farlume/termish/compare/v1.8.38...v1.8.39
 [1.8.38]: https://github.com/farlume/termish/compare/v1.8.37...v1.8.38
 [1.8.37]: https://github.com/farlume/termish/compare/v1.8.36...v1.8.37
 [1.8.36]: https://github.com/farlume/termish/compare/v1.8.35...v1.8.36

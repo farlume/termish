@@ -29,4 +29,12 @@ class HerdrCoreManagerTest {
         assertEquals("tab 2", list[1].tabName)
         assertTrue(list[1].isCodingAgent)
     }
+
+    @Test
+    fun attachCommandIncludesHistoryAndSanitizesAddress() {
+        val cmd = HerdrCoreManager.attachCommand("t23")
+        assertTrue(cmd.contains("hc attach --history 1000 't23'"))
+        val obs = HerdrCoreManager.attachCommand("t23;rm -rf /", observe = true)
+        assertTrue(obs.contains("hc attach --observe --history 1000 't23rm-rf'"))
+    }
 }

@@ -2,6 +2,7 @@ package dev.termish.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -109,7 +110,7 @@ fun HerdrInlineStatusBar(
 fun HerdrSpacesScreen(
     host: Host,
     repository: HostRepository,
-    onAttach: (HerdrTerminalItem) -> Unit,
+    onAttach: (HerdrTerminalItem, Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -193,6 +194,14 @@ fun HerdrSpacesScreen(
                                 .verticalScroll(rememberScrollState())
                                 .padding(vertical = 8.dp),
                         ) {
+                            Text(
+                                "点按 = 接管（可输入与滑动）· 长按 = 只读镜像（纯文本回看）",
+                                color = Color.White.copy(alpha = 0.5f),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
                             if (agents.isNotEmpty()) {
                                 SwitchSectionHeader("agents")
                                 agents.forEach { item ->
@@ -200,7 +209,7 @@ fun HerdrSpacesScreen(
                                         title = item.spaceName,
                                         subtitle = "${item.state} · ${item.agent} · ${item.address}",
                                         state = item.state,
-                                        onClick = { onAttach(item) },
+                                        onClick = { observe -> onAttach(item, observe) },
                                         onKill = {
                                             scope.launch {
                                                 HerdrCoreManager
@@ -269,7 +278,7 @@ fun HerdrSpacesScreen(
                                         title = item.tabName,
                                         subtitle = "${item.agent} · ${item.state} · ${item.address}",
                                         state = item.state,
-                                        onClick = { onAttach(item) },
+                                        onClick = { observe -> onAttach(item, observe) },
                                         onKill = {
                                             scope.launch {
                                                 HerdrCoreManager
@@ -380,7 +389,8 @@ private fun SwitchTerminalRow(
     title: String,
     subtitle: String,
     state: String,
-    onClick: () -> Unit,
+    /** 参数 observe=true 表示只读镜像（不抢占其它客户端的视图）。 */
+    onClick: (Boolean) -> Unit,
     onKill: () -> Unit,
 ) {
     val dotColor =
@@ -393,8 +403,11 @@ private fun SwitchTerminalRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            // 点按 = 接管（可输入）；长按 = 只读镜像（不顶掉桌面端视图）
+            .combinedClickable(
+                onClick = { onClick(false) },
+                onLongClick = { onClick(true) },
+            ).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))

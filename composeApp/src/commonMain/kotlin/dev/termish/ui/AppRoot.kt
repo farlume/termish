@@ -878,6 +878,7 @@ fun AppRoot(repository: HostRepository) {
     var herdrSwitchOpen by remember { mutableStateOf(false) }
     var herdrActiveTitle by remember { mutableStateOf("") }
     var herdrActiveSubtitle by remember { mutableStateOf("") }
+    var herdrMirror by remember { mutableStateOf<Pair<String, String>?>(null) }
     var homeTab by remember { mutableStateOf(HomeTab.HOSTS) }
     var settingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
     val homeHasBackTarget = screen == Screen.Home && (settingsSubPage != null || homeTab != HomeTab.HOSTS)
@@ -1149,7 +1150,9 @@ fun AppRoot(repository: HostRepository) {
                                                             val autoAttachCmd =
                                                                 "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; " +
                                                                     "ADDR=\$(hc ls --json 2>/dev/null | sed -n 's/.*\"address\":\"\\([^\"]*\\)\".*/\\1/p' | head -n1); " +
-                                                                    "if [ -n \"\$ADDR\" ]; then exec hc attach \"\$ADDR\"; else exec hc; fi"
+                                                                    "if [ -z \"\$ADDR\" ]; then exec hc; fi; " +
+                                                                    "while :; do hc attach --history 1000 \"\$ADDR\"; " +
+                                                                    "echo \"[attach exited: \$?] reattaching in 1s...\"; sleep 1; done"
                                                             val initialHost =
                                                                 host.copy(
                                                                     name = "${host.name.ifBlank { host.hostname }} · Herdr",
@@ -1537,11 +1540,18 @@ fun AppRoot(repository: HostRepository) {
                                                 HerdrSpacesScreen(
                                                     host = activeHerdrHost,
                                                     repository = repository,
-                                                    onAttach = { item ->
+                                                    onAttach = { item, observe ->
                                                         herdrSwitchOpen = false
                                                         herdrActiveTitle = "${item.spaceName} · ${item.tabName}"
                                                         herdrActiveSubtitle = "${item.state} · ${item.agent}"
-                                                        val attachCmd = HerdrCoreManager.attachCommand(item.address)
+                                                        if (observe) {
+                                                            // 只读：可滚动回看的文本镜像（不抢占视图、能看历史）
+                                                            herdrMirror =
+                                                                item.address to "${item.spaceName} · ${item.tabName}"
+                                                            return@HerdrSpacesScreen
+                                                        }
+                                                        val attachCmd =
+                                                            HerdrCoreManager.attachCommand(item.address, observe = false)
                                                         val existing =
                                                             sessionManager.sessions.firstOrNull {
                                                                 it.host.id == activeHerdrHost.id &&
@@ -1568,6 +1578,17 @@ fun AppRoot(repository: HostRepository) {
                             }
                         }
                     }
+                }
+
+                herdrMirror?.let { (addr, mirrorTitle) ->
+                    HerdrMirrorScreen(
+                        host = herdrAppHost ?: hosts.firstOrNull() ?: return@let,
+                        repository = repository,
+                        address = addr,
+                        title = mirrorTitle,
+                        onBack = { herdrMirror = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
 
                 // New SFTP connection 覆盖层（盖在当前页面之上）
