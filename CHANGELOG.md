@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [1.8.44] - 2026-12-08
+
+### 修复与优化
+
+- **修复 Herdr App 在 macOS 主机启动命令被 1024 字节 `MAX_CANON` 截断导致卡在提示符的问题**：
+  - 原地切换控制脚本改为经带外 SSH `exec` 通道原子落盘到 `~/.cache/termish/hc-switch.sh`，待登录提示符静默后再向 PTY 注入约 55 字节的短启动命令，消除截断与登录前双倍回显
+- **重构 Herdr App 顶栏与 Switch 面板（原生主题融合 + 老 Herdr 信息架构）**：
+  - `HerdrCoreManager` 补齐 `hc ls --json` 的 `status` 字段解析（支持字符串与对象格式）与全局活跃 agent 汇总（如 `1 working` / `1 blocked`）
+  - 顶栏改为双行紧凑布局（`● workspace` + `tab` + 活跃 agent 汇总）配右侧通高 `switch` / `close ×` 热区按钮，首次连上后台静默同步列表自动填充
+  - Switch 面板配色跟随当前终端主题（`TerminalTheme`），仅覆盖终端画布区以保留底部快捷键栏并隐藏重叠悬浮按钮，按 `agents` → `spaces` → `tabs`（仅当前空间）→ `actions`（`refresh` / `reattach`）分层；新增显式只读镜像图标按钮与关闭终端二次确认防误杀
+
 ## [1.8.43] - 2026-12-08
 
 ### 修复
@@ -975,7 +986,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.43...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.44...HEAD
+[1.8.44]: https://github.com/farlume/termish/compare/v1.8.43...v1.8.44
 [1.8.43]: https://github.com/farlume/termish/compare/v1.8.42...v1.8.43
 [1.8.42]: https://github.com/farlume/termish/compare/v1.8.41...v1.8.42
 [1.8.41]: https://github.com/farlume/termish/compare/v1.8.40...v1.8.41

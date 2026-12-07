@@ -312,6 +312,7 @@ fun TerminalScreen(
     fun RenderTabContent(
         tab: SessionTab,
         modifier: Modifier = Modifier,
+        tabHerdrOverlay: (@Composable () -> Unit)? = null,
     ) {
         Box(modifier) {
             when (tab) {
@@ -341,6 +342,7 @@ fun TerminalScreen(
                         onStreamConfigChange = { host, fps, scale ->
                             onStreamConfigChange(host, fps, scale)
                         },
+                        herdrOverlay = tabHerdrOverlay,
                     )
                 is SessionTab.Sftp ->
                     SftpContent(
@@ -389,7 +391,7 @@ fun TerminalScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (secondaryTab != null) {
                     Row(Modifier.fillMaxSize()) {
-                        RenderTabContent(current, Modifier.weight(1f).fillMaxSize())
+                        RenderTabContent(current, Modifier.weight(1f).fillMaxSize(), tabHerdrOverlay = herdrOverlay)
                         Box(
                             Modifier
                                 .size(width = 1.dp, height = 2000.dp)
@@ -398,9 +400,8 @@ fun TerminalScreen(
                         RenderTabContent(secondaryTab, Modifier.weight(1f).fillMaxSize())
                     }
                 } else {
-                    RenderTabContent(current, Modifier.fillMaxSize())
+                    RenderTabContent(current, Modifier.fillMaxSize(), tabHerdrOverlay = herdrOverlay)
                 }
-                herdrOverlay?.invoke()
             }
         }
 
@@ -527,6 +528,8 @@ private fun TerminalBody(
     onReconnectScreenForHost: (Host) -> Unit = {},
     /** 全屏推流参数切换（帧率/画质）：写远端配置后重建会话生效。 */
     onStreamConfigChange: (Host, Int, String) -> Unit = { _, _, _ -> },
+    /** Herdr App 内嵌 switch 面板：仅覆盖终端画布区，保留底部快捷键工具栏。 */
+    herdrOverlay: (@Composable () -> Unit)? = null,
 ) {
     val s = LocalAppStrings.current
     val clipboard = LocalClipboardManager.current
@@ -1183,6 +1186,19 @@ private fun TerminalBody(
                     }
                 }
 
+                // Herdr App switch 面板：盖在终端画布之上、底部快捷键栏之上
+                herdrOverlay?.let { overlay ->
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(
+                                bottom = with(density) { (toolbarBaseHeightPx + navBarsBottomPx).toDp() },
+                            ),
+                    ) {
+                        overlay()
+                    }
+                }
+
                 // 连接中：可见画布内居中指示器（首连/重连共用），淡入淡出——连接完成
                 // 平滑消失，不留顶部浮层痕迹（错误/断开/失联仍走顶部 banner）。
                 // 颜色随终端主题：应用浅色主题时不在深色画布上浮出亮色胶囊
@@ -1420,8 +1436,8 @@ private fun TerminalBody(
                 }
 
                 // 右下角功能菜单：+ 展开（上传 / 文件管理 / Git，可扩展）。
-                // 语音已移至屏幕正中常驻按钮，不进菜单。屏幕全屏时隐藏。
-                if (!pipFullscreen && voiceState == VoiceUiState.IDLE) {
+                // 语音已移至屏幕正中常驻按钮，不进菜单。屏幕全屏或 switch 展开时隐藏。
+                if (!pipFullscreen && herdrOverlay == null && voiceState == VoiceUiState.IDLE) {
                     CanvasToolMenu(
                         menuOpen = toolMenuOpen,
                         onMenuOpenChange = { toolMenuOpen = it },
@@ -1523,8 +1539,8 @@ private fun TerminalBody(
                 // 不遮挡终端中部输出）。待机 = 品牌绿大按钮（点一下开始）；
                 // 录音/识别中 = 同位置红按钮 + 浮层（转写/声波/计时），整组可拖动
                 // （向上拖到顶、不进入工具栏）。两态同位，点击后原地切换不跳动。
-                // 屏幕全屏（pipFullscreen）时隐藏，避免盖住远程画面。
-                if (!pipFullscreen && settings.voiceInputEnabled && voiceState == VoiceUiState.IDLE) {
+                // 屏幕全屏（pipFullscreen）或 switch 展开时隐藏，避免遮挡列表/远程画面。
+                if (!pipFullscreen && herdrOverlay == null && settings.voiceInputEnabled && voiceState == VoiceUiState.IDLE) {
                     var startSize by remember { mutableStateOf(IntSize.Zero) }
                     val density = LocalDensity.current
                     Box(

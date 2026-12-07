@@ -1518,6 +1518,7 @@ class TerminalControllerTest {
     fun herdrAppModeLaunchesSwitcherAndSwitchesInPlaceWithoutNewSession() {
         val repo = repo()
         val fakes = mutableListOf<FakeSsh>()
+        val installedScripts = mutableListOf<String>()
         val controller =
             TerminalController(
                 host = host(),
@@ -1527,7 +1528,12 @@ class TerminalControllerTest {
                 autoReconnect = false,
                 launchMode = TerminalLaunchMode.HERDR_APP,
             ) { _, cb ->
-                FakeSsh().also {
+                FakeSsh(
+                    commandHandler = { cmd ->
+                        if (cmd.contains("hc-switch.sh")) installedScripts += cmd
+                        "HERDR_SCRIPT_OK\n"
+                    },
+                ).also {
                     it.callbacks = cb
                     fakes += it
                 }
@@ -1537,10 +1543,16 @@ class TerminalControllerTest {
             controller.connect(100, 30)
             awaitStatus(controller, ConnStatus.CONNECTED)
             val firstSsh = fakes.single()
+            // 等待静默注入完成（与 herdr 工作台同逻辑）
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (firstSsh.sent.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(20)
+            }
+            assertEquals(1, installedScripts.size, "应通过带外 exec 通道落盘切换脚本")
             assertEquals(1, firstSsh.sent.size)
             val launchCmd = firstSsh.sent[0].decodeToString()
-            assertTrue(launchCmd.startsWith(" sh -c '"))
-            assertTrue(launchCmd.contains("target-${controller.herdrAppControlToken}"))
+            assertEquals(" sh ~/.cache/termish/hc-switch.sh ${controller.herdrAppControlToken}\n", launchCmd)
+            assertTrue(launchCmd.length < 128, "PTY 注入命令必须远小于 macOS 1024 字节 MAX_CANON")
 
             // 点同一 pane（SAME）：记录地址但不发 Ctrl+\，零闪烁
             controller.applyHerdrSwitchResult("t2r", HerdrSwitchResult.SAME)
@@ -1565,7 +1577,7 @@ class TerminalControllerTest {
             controller.herdrAppLaunchedAtMs -= TerminalController.HERDR_APP_RESTART_GRACE_MS + 100L
             controller.applyHerdrSwitchResult("t2v", HerdrSwitchResult.RESTART)
             assertEquals(3, firstSsh.sent.size)
-            assertTrue(firstSsh.sent[2].decodeToString().contains("\"t2v\" > \"\$TARGET\""))
+            assertEquals(" sh ~/.cache/termish/hc-switch.sh ${controller.herdrAppControlToken} t2v\n", firstSsh.sent[2].decodeToString())
 
             // 断开重连：复用同一个 controller，旋转控制令牌并直接附着到最近选中的 pane
             val tokenBeforeReconnect = controller.herdrAppControlToken
@@ -1573,12 +1585,28 @@ class TerminalControllerTest {
             controller.reconnect()
             awaitStatus(controller, ConnStatus.CONNECTED)
             assertEquals(2, fakes.size)
+            val deadline2 = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (fakes[1].sent.isEmpty() && System.nanoTime() < deadline2) {
+                Thread.sleep(20)
+            }
             assertNotEquals(tokenBeforeReconnect, controller.herdrAppControlToken)
             val reconnectCmd = fakes[1].sent.single().decodeToString()
-            assertTrue(reconnectCmd.contains("target-${controller.herdrAppControlToken}"))
-            assertTrue(reconnectCmd.contains("\"t2v\" > \"\$TARGET\""))
+            assertEquals(" sh ~/.cache/termish/hc-switch.sh ${controller.herdrAppControlToken} t2v\n", reconnectCmd)
         } finally {
             controller.destroy()
+        }
+    }
+
+    @Test
+    fun herdrSwitcherScriptPassesPosixShSyntaxCheck() {
+        val tmp = java.io.File.createTempFile("hc-switch-", ".sh")
+        try {
+            tmp.writeText(HerdrCoreManager.SWITCHER_SCRIPT_BODY)
+            val proc = ProcessBuilder("sh", "-n", tmp.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals(0, proc.waitFor(), "POSIX sh -n failed: $out")
+        } finally {
+            tmp.delete()
         }
     }
 

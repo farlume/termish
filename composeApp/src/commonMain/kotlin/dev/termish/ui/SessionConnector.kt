@@ -403,6 +403,9 @@ internal class SessionConnector(
 
             // herdr 工作台：引导前探测（缺失 → 安装卡片，SSH 显示通道保留）
             if (!ensureHerdrProbed(s)) return
+            if (c.launchHerdrApp) {
+                runCatching { s.runCommand(HerdrCoreManager.installSwitcherScriptCommand(), 10_000) }
+            }
             if (!isCurrentSession(generation, s)) {
                 closeStaleSession(s)
                 return
@@ -859,7 +862,7 @@ internal class SessionConnector(
         c.moshNeedsSudoPassword = false
         c.moshDegradedToSsh = true
         if (c.launchHerdrApp) {
-            sendHerdrAppLaunch { bytes -> c.session?.sendData(bytes) }
+            sendHerdrAppLaunch(c.session ?: return)
         } else {
             val cmd =
                 if (c.launchHerdr) {
@@ -934,7 +937,7 @@ internal class SessionConnector(
             if (c.launchHerdr) {
                 sendHerdrLaunch(s)
             } else if (c.launchHerdrApp) {
-                sendHerdrAppLaunch { bytes -> s.sendData(bytes) }
+                sendHerdrAppLaunch(s)
             } else {
                 val cmd =
                     c.host.startupCommand
@@ -950,10 +953,24 @@ internal class SessionConnector(
         c.frame++
     }
 
-    /** 下发 Herdr App 单 Tab 原地切换循环（前导空格避开 shell history 污染）。 */
-    private fun sendHerdrAppLaunch(send: (ByteArray) -> Unit) {
-        c.herdrAppLaunchedAtMs = c.nowMs()
-        send(" ${c.herdrAppStartupCommand()}\n".encodeToByteArray())
+    /**
+     * 通过带外 SSH exec 通道落盘控制脚本，再待登录提示符静默后向 PTY 注入约 55 字节的短启动命令：
+     * 避免超长命令触发 macOS/BSD PTY 1024 字节 `MAX_CANON` 截断，也消除登录前双倍回显。
+     */
+    private fun sendHerdrAppLaunch(s: SshSession) {
+        c.scope.launch {
+            runCatching { s.runCommand(HerdrCoreManager.installSwitcherScriptCommand(), 10_000) }
+            val t0 = c.nowMs()
+            while (c.nowMs() - c.lastOutputAtMs < HERDR_OUTPUT_QUIET_MS &&
+                c.nowMs() - t0 < HERDR_INJECT_MAX_WAIT_MS
+            ) {
+                delay(HERDR_QUIET_POLL_MS)
+            }
+            if (c.session !== s || c.status != ConnStatus.CONNECTED) return@launch
+            c.herdrAppLaunchedAtMs = c.nowMs()
+            s.sendData(" ${c.herdrAppStartupCommand()}\n".encodeToByteArray())
+            TermLog.i("herdr") { "injected herdr-app switcher launch ${c.host.name}" }
+        }
     }
 
     /**
@@ -1074,7 +1091,8 @@ internal class SessionConnector(
         // 启动命令仅普通/Herdr App 会话发送：herdr 工作台下 mosh-server 直接跑 herdr
         // （`-- herdr`），再发启动命令会打进 herdr TUI 的输入流
         if (c.launchHerdrApp) {
-            sendHerdrAppLaunch { bytes -> client.sendData(bytes) }
+            c.herdrAppLaunchedAtMs = c.nowMs()
+            client.sendData(" ${c.herdrAppStartupCommand()}\n".encodeToByteArray())
         } else if (!c.launchHerdr && c.host.startupCommand.isNotBlank()) {
             client.sendData((c.host.startupCommand.trim() + "\n").encodeToByteArray())
         }

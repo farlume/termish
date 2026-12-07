@@ -22,6 +22,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** herdr-core (`hc ls --json`) 单条终端信息。 */
 data class HerdrTerminalItem(
@@ -30,6 +34,7 @@ data class HerdrTerminalItem(
     val cwd: String,
     val state: String,
     val where: String,
+    val status: String = "",
 ) {
     val spaceName: String
         get() = where.substringBefore(" / ").trim().ifEmpty { cwd.substringAfterLast('/').ifEmpty { "~" } }
@@ -42,6 +47,54 @@ data class HerdrTerminalItem(
             agent.lowercase().let { a ->
                 a.isNotEmpty() && a !in setOf("zsh", "bash", "sh", "fish", "nu", "tcsh", "dash")
             }
+
+    /** 优先返回真实 agent 状态（working / blocked / done / error），缺省回退进程状态（live）。 */
+    val effectiveStatus: String
+        get() = status.trim().ifEmpty { state.trim() }
+}
+
+/** 全局 agent 活跃状态汇总（用于 Herdr App 顶栏第 2 行，如 "1 working" / "1 blocked"）。 */
+data class HerdrAgentSummary(
+    val total: Int = 0,
+    val blocked: Int = 0,
+    val working: Int = 0,
+    val error: Int = 0,
+) {
+    val hasAlert: Boolean get() = blocked > 0 || error > 0
+    val hasWorking: Boolean get() = working > 0
+
+    val label: String
+        get() {
+            val parts = ArrayList<String>(3)
+            if (blocked > 0) parts += "$blocked blocked"
+            if (error > 0) parts += "$error error"
+            if (working > 0) parts += "$working working"
+            return when {
+                parts.isNotEmpty() -> parts.joinToString(" · ")
+                total > 0 -> "idle"
+                else -> ""
+            }
+        }
+}
+
+/** 汇总全部终端的活跃状态。 */
+fun summarizeHerdrAgents(terminals: List<HerdrTerminalItem>): HerdrAgentSummary {
+    var blocked = 0
+    var working = 0
+    var error = 0
+    for (item in terminals) {
+        when (item.effectiveStatus.lowercase()) {
+            "blocked" -> blocked++
+            "working" -> working++
+            "error" -> error++
+        }
+    }
+    return HerdrAgentSummary(
+        total = terminals.size,
+        blocked = blocked,
+        working = working,
+        error = error,
+    )
 }
 
 /** 原地切换 Herdr App pane 的远端状态结果。 */
@@ -113,7 +166,15 @@ object HerdrCoreManager {
         val cwd: String = "",
         val state: String = "",
         val where: String = "",
+        val status: JsonElement? = null,
     )
+
+    private fun extractStatusWord(el: JsonElement?): String =
+        when (el) {
+            is JsonPrimitive -> el.contentOrNull.orEmpty()
+            is JsonObject -> (el["state"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            else -> ""
+        }
 
     /** 解析 `hc ls --json` 输出（纯 Kotlin，可单测）。允许前后有杂输出。 */
     fun parseHcListJson(raw: String): List<HerdrTerminalItem> {
@@ -133,6 +194,7 @@ object HerdrCoreManager {
                     cwd = it.cwd,
                     state = it.state,
                     where = it.where,
+                    status = extractStatusWord(it.status),
                 )
             }
     }
@@ -156,12 +218,66 @@ object HerdrCoreManager {
             "echo \"[attach exited: \$?] reattaching in 1s...\"; sleep 1; done"
     }
 
+    internal const val SWITCHER_SCRIPT_PATH = "~/.cache/termish/hc-switch.sh"
+
     /**
-     * 生成单 Tab 原地切换 Herdr App pane 的常驻控制循环命令。
-     *
-     * 整个脚本包在单引号 `sh -c '...'` 中且内部零单引号（兼容 bash/zsh/sh/dash/fish/nu）；
-     * `trap ":" QUIT` 保证父 sh 自身不被 SIGQUIT 杀掉，同时前台 `hc attach` 仍可正常响应
-     * `0x1c`（Ctrl+\）或 SIGQUIT 退出，并在退出后立即按最新 TARGET 附着到目标 pane。
+     * 远端单 Tab 切换控制脚本正文（POSIX sh）。
+     * 通过 SSH exec 通道落盘到 `~/.cache/termish/hc-switch.sh`，避免经 PTY 注入超长命令时
+     * 触发 macOS/BSD 1024 字节 `MAX_CANON` 行缓冲截断。
+     */
+    internal const val SWITCHER_SCRIPT_BODY =
+        "#!/bin/sh\n" +
+            "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"\n" +
+            "TOKEN=\"\${1:-default}\"\n" +
+            "INIT_ADDR=\"\${2:-}\"\n" +
+            "DIR=\"\$HOME/.cache/termish\"\n" +
+            "mkdir -p \"\$DIR\"\n" +
+            "TARGET=\"\$DIR/target-\$TOKEN\"\n" +
+            "ACTIVE=\"\$DIR/active-\$TOKEN\"\n" +
+            "SPID=\"\$DIR/sleep-\$TOKEN\"\n" +
+            "LPID=\"\$DIR/loop-\$TOKEN\"\n" +
+            "echo \$\$ > \"\$LPID\"\n" +
+            "rm -f \"\$ACTIVE\" \"\$SPID\"\n" +
+            "trap ':' QUIT\n" +
+            "trap 'rm -f \"\$TARGET\" \"\$ACTIVE\" \"\$SPID\" \"\$LPID\"' EXIT HUP INT TERM\n" +
+            "[ -n \"\$INIT_ADDR\" ] && printf '%s' \"\$INIT_ADDR\" > \"\$TARGET\"\n" +
+            "while :; do\n" +
+            "  ADDR=\$(cat \"\$TARGET\" 2>/dev/null)\n" +
+            "  if [ -z \"\$ADDR\" ]; then\n" +
+            "    ADDR=\$(hc ls --json 2>/dev/null | grep -o '\"address\":\"[^\"]*\"' | head -n1 | cut -d'\"' -f4)\n" +
+            "    [ -n \"\$ADDR\" ] && printf '%s' \"\$ADDR\" > \"\$TARGET\"\n" +
+            "  fi\n" +
+            "  if [ -z \"\$ADDR\" ]; then\n" +
+            "    rm -f \"\$ACTIVE\"\n" +
+            "    printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H'\n" +
+            "    echo '[Herdr App] waiting for terminal (tap switch)...'\n" +
+            "    sleep 2 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"\n" +
+            "    continue\n" +
+            "  fi\n" +
+            "  printf '%s' \"\$ADDR\" > \"\$ACTIVE\"\n" +
+            "  printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H'\n" +
+            "  hc attach --history 1000 \"\$ADDR\"\n" +
+            "  RC=\$?\n" +
+            "  rm -f \"\$ACTIVE\"\n" +
+            "  NEXT=\$(cat \"\$TARGET\" 2>/dev/null)\n" +
+            "  if [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ]; then\n" +
+            "    continue\n" +
+            "  fi\n" +
+            "  echo \"[attach exited: \$RC] reattaching in 1s...\"\n" +
+            "  sleep 1 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"\n" +
+            "done\n"
+
+    /** 生成通过 SSH exec 通道原子写入远端切换脚本的命令。 */
+    internal fun installSwitcherScriptCommand(): String =
+        "DIR=\"\$HOME/.cache/termish\"; mkdir -p \"\$DIR\"; TMP=\"\$DIR/hc-switch.sh.\$\$\"; " +
+            "cat <<'__TERMISH_HC_EOF__' > \"\$TMP\"\n" +
+            SWITCHER_SCRIPT_BODY +
+            "__TERMISH_HC_EOF__\n" +
+            "chmod 700 \"\$TMP\" && mv -f \"\$TMP\" \"\$DIR/hc-switch.sh\" && echo HERDR_SCRIPT_OK"
+
+    /**
+     * 生成在 PTY 内启动远端切换循环的极短命令（约 55 字节，远低于 macOS 1024 字节
+     * `MAX_CANON` 限制，且在 bash/zsh/sh/dash/fish/csh/nu 下均可直接执行）。
      */
     fun switcherCommand(
         controlToken: String,
@@ -169,48 +285,11 @@ object HerdrCoreManager {
     ): String {
         val safeToken = sanitizeControlToken(controlToken)
         val safeInit = initialAddress?.let(::sanitizeAddress).orEmpty()
-        val initLine =
-            if (safeInit.isNotEmpty()) {
-                "printf \"%s\" \"$safeInit\" > \"\$TARGET\"; "
-            } else {
-                ""
-            }
-        val script =
-            "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; " +
-                "DIR=\"\$HOME/.cache/termish\"; mkdir -p \"\$DIR\"; " +
-                "TARGET=\"\$DIR/target-$safeToken\"; " +
-                "ACTIVE=\"\$DIR/active-$safeToken\"; " +
-                "SPID=\"\$DIR/sleep-$safeToken\"; " +
-                "LPID=\"\$DIR/loop-$safeToken\"; " +
-                "echo \$\$ > \"\$LPID\"; " +
-                "rm -f \"\$ACTIVE\" \"\$SPID\"; " +
-                "trap \":\" QUIT; " +
-                "trap \"rm -f \\\"\$TARGET\\\" \\\"\$ACTIVE\\\" \\\"\$SPID\\\" \\\"\$LPID\\\"\" EXIT HUP INT TERM; " +
-                initLine +
-                "while :; do " +
-                "ADDR=\$(cat \"\$TARGET\" 2>/dev/null); " +
-                "if [ -z \"\$ADDR\" ]; then " +
-                "ADDR=\$(hc ls --json 2>/dev/null | grep -o \"\\\"address\\\":\\\"[^\\\"]*\\\"\" | head -n1 | cut -d\"\\\"\" -f4); " +
-                "[ -n \"\$ADDR\" ] && printf \"%s\" \"\$ADDR\" > \"\$TARGET\"; " +
-                "fi; " +
-                "if [ -z \"\$ADDR\" ]; then " +
-                "rm -f \"\$ACTIVE\"; " +
-                "printf \"\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H\"; " +
-                "echo \"[Herdr App] waiting for terminal (tap switch)...\"; " +
-                "sleep 2 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"; " +
-                "continue; " +
-                "fi; " +
-                "printf \"%s\" \"\$ADDR\" > \"\$ACTIVE\"; " +
-                "printf \"\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H\"; " +
-                "hc attach --history 1000 \"\$ADDR\"; " +
-                "RC=\$?; " +
-                "rm -f \"\$ACTIVE\"; " +
-                "NEXT=\$(cat \"\$TARGET\" 2>/dev/null); " +
-                "if [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ]; then continue; fi; " +
-                "echo \"[attach exited: \$RC] reattaching in 1s...\"; " +
-                "sleep 1 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"; " +
-                "done"
-        return "sh -c '$script'"
+        return if (safeInit.isNotEmpty()) {
+            "sh $SWITCHER_SCRIPT_PATH $safeToken $safeInit"
+        } else {
+            "sh $SWITCHER_SCRIPT_PATH $safeToken"
+        }
     }
 
     /** 构造原地切换目标 pane 的带外 exec 命令（写入目标并判断当前是否需要 detach）。 */
@@ -270,7 +349,18 @@ object HerdrCoreManager {
             timeoutMs = 10_000,
             activeSession = activeSession,
             onAuthPrompt = onAuthPrompt,
-        ).map { out -> parseSwitchResult(out) }
+        ).map { out -> parseSwitchResult(out) }.onSuccess { res ->
+            if (res == HerdrSwitchResult.RESTART) {
+                runRemote(
+                    host = host,
+                    repository = repository,
+                    command = installSwitcherScriptCommand(),
+                    timeoutMs = 10_000,
+                    activeSession = activeSession,
+                    onAuthPrompt = onAuthPrompt,
+                )
+            }
+        }
     }
 
     suspend fun listTerminals(

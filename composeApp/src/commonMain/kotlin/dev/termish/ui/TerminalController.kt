@@ -116,12 +116,20 @@ class TerminalController(
     var herdrAppAddress by mutableStateOf<String?>(null)
         internal set
 
-    /** Herdr App 状态条主标题（空间 · 标签名）。 */
-    var herdrAppTitle by mutableStateOf("")
+    /** Herdr App 状态条当前工作空间名。 */
+    var herdrAppSpace by mutableStateOf("")
         internal set
 
-    /** Herdr App 状态条副标题（状态 · agent）。 */
-    var herdrAppSubtitle by mutableStateOf("")
+    /** Herdr App 状态条当前标签名。 */
+    var herdrAppTab by mutableStateOf("")
+        internal set
+
+    /** Herdr App 状态条当前 pane 有效状态（working / blocked / done / live）。 */
+    var herdrAppStatus by mutableStateOf("")
+        internal set
+
+    /** Herdr App 状态条全局 agent 活跃汇总（如 "1 working"）。 */
+    var herdrAppSummary by mutableStateOf(HerdrAgentSummary())
         internal set
 
     /** Herdr App 原地切 pane 远端控制文件令牌（仅字母数字下划线，每次建连刷新避免旧僵死进程干扰）。 */
@@ -141,18 +149,38 @@ class TerminalController(
             initialAddress = herdrAppAddress,
         )
 
-    /** 更新 Herdr App 状态条展示元数据（按 tab 独立持有，避免多主机互串）。 */
-    fun updateHerdrAppBar(
-        title: String,
-        subtitle: String,
-    ) {
-        herdrAppTitle = title
-        herdrAppSubtitle = subtitle
+    /** 选中指定 pane 时同步更新本 Tab 顶栏信息。 */
+    fun updateHerdrAppSelection(item: HerdrTerminalItem) {
+        herdrAppSpace = item.spaceName
+        herdrAppTab = item.tabName
+        herdrAppStatus = item.effectiveStatus
+    }
+
+    /** 收到最新 `hc ls --json` 列表时同步顶栏汇总与当前 pane 状态。 */
+    fun syncHerdrAppTerminals(terminals: List<HerdrTerminalItem>) {
+        herdrAppSummary = summarizeHerdrAgents(terminals)
+        val matched =
+            herdrAppAddress?.let { addr -> terminals.firstOrNull { it.address == addr } }
+                ?: terminals.firstOrNull()
+        if (matched != null) {
+            herdrAppSpace = matched.spaceName
+            herdrAppTab = matched.tabName
+            herdrAppStatus = matched.effectiveStatus
+        }
     }
 
     /** 预先记录待附着的目标 pane（未连接/重连中场景下，待连上后由 startupCommand 直接附着）。 */
     fun setPendingHerdrAppAddress(address: String) {
         herdrAppAddress = address
+    }
+
+    /** 原地重新附着当前 pane（已连接发 Ctrl+\ 触发控制循环重连；已断开则重连会话）。 */
+    fun reattachHerdrApp() {
+        if (status == ConnStatus.CONNECTED) {
+            sendBytes(byteArrayOf(0x1C))
+        } else if (status == ConnStatus.CLOSED || status == ConnStatus.ERROR) {
+            reconnect()
+        }
     }
 
     /** 应用远端原地切换结果：仅在确实需要 detach 时发送单个 Ctrl+\ (0x1c)，绝不向活跃 pane 灌 shell 文本。 */

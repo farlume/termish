@@ -1318,6 +1318,24 @@ fun AppRoot(repository: HostRepository) {
                                         ?.controller
                                         ?.takeIf { it.launchMode == TerminalLaunchMode.HERDR_APP }
                                 val activeHerdrHost = herdrAppHost?.takeIf { it.id == currentHost.id } ?: currentHost
+                                // Herdr App 首次连接就绪后静默拉取一次终端列表，立即在顶栏填充 workspace / tab 与活跃 agent 汇总
+                                LaunchedEffect(herdrAppTerminal?.sessionId, herdrAppTerminal?.status) {
+                                    val ctrl = herdrAppTerminal ?: return@LaunchedEffect
+                                    val cached = HerdrCoreManager.cachedTerminals(activeHerdrHost.id)
+                                    if (cached.isNotEmpty()) {
+                                        ctrl.syncHerdrAppTerminals(cached)
+                                    }
+                                    if (ctrl.status == ConnStatus.CONNECTED) {
+                                        HerdrCoreManager
+                                            .listTerminals(
+                                                host = activeHerdrHost,
+                                                repository = repository,
+                                                activeSession = ctrl.session?.takeIf { it.isActive() },
+                                            ).onSuccess { list ->
+                                                ctrl.syncHerdrAppTerminals(list)
+                                            }
+                                    }
+                                }
                                 TerminalScreen(
                                     tabs = tabs,
                                     current = current,
@@ -1508,11 +1526,14 @@ fun AppRoot(repository: HostRepository) {
                                         if (herdrAppTerminal != null) {
                                             {
                                                 HerdrInlineStatusBar(
-                                                    title =
-                                                        herdrAppTerminal.herdrAppTitle.ifEmpty {
+                                                    spaceName =
+                                                        herdrAppTerminal.herdrAppSpace.ifEmpty {
                                                             currentHost.name.ifBlank { currentHost.hostname }
                                                         },
-                                                    subtitle = herdrAppTerminal.herdrAppSubtitle,
+                                                    tabName = herdrAppTerminal.herdrAppTab,
+                                                    activeStatus = herdrAppTerminal.herdrAppStatus,
+                                                    summary = herdrAppTerminal.herdrAppSummary,
+                                                    theme = terminalTheme,
                                                     isSwitchOpen = herdrSwitchOpen,
                                                     onSwitch = {
                                                         herdrAppHost = activeHerdrHost
@@ -1555,7 +1576,12 @@ fun AppRoot(repository: HostRepository) {
                                                 HerdrSpacesScreen(
                                                     host = activeHerdrHost,
                                                     repository = repository,
+                                                    theme = terminalTheme,
                                                     activeAddress = herdrAppTerminal.herdrAppAddress,
+                                                    onReattach = { herdrAppTerminal.reattachHerdrApp() },
+                                                    onTerminalsUpdated = { list ->
+                                                        herdrAppTerminal.syncHerdrAppTerminals(list)
+                                                    },
                                                     activeSessionProvider = activeHerdrSessionProvider,
                                                     awaitingAuth = awaitingHerdrAuth,
                                                     onAuthPrompt = herdrAuthPrompt,
@@ -1568,10 +1594,7 @@ fun AppRoot(repository: HostRepository) {
                                                             return@HerdrSpacesScreen
                                                         }
                                                         // 留在原 tab 原地切换 pane，不新建会话也不新建 tab
-                                                        herdrAppTerminal.updateHerdrAppBar(
-                                                            title = "${item.spaceName} · ${item.tabName}",
-                                                            subtitle = "${item.state} · ${item.agent}",
-                                                        )
+                                                        herdrAppTerminal.updateHerdrAppSelection(item)
                                                         when (herdrAppTerminal.status) {
                                                             ConnStatus.CONNECTED -> {
                                                                 if (herdrAppTerminal.herdrAppAddress == item.address) {

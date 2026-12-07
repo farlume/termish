@@ -39,17 +39,19 @@ class HerdrCoreManagerTest {
     }
 
     @Test
-    fun switcherCommandIsSingleQuotedShellSafeAndHandlesInitialAddress() {
+    fun switcherCommandIsCompactForPtyAndInstallCommandWritesScript() {
         val auto = HerdrCoreManager.switcherCommand("tok_1;bad")
-        assertTrue(auto.startsWith("sh -c '") && auto.endsWith("'"))
-        val body = auto.removePrefix("sh -c '").removeSuffix("'")
-        assertFalse(body.contains('\''), "sh -c 单引号体内不应包含单引号，确保 bash/zsh/fish/nu 通用")
-        assertTrue(body.contains("target-tok_1bad"))
-        assertTrue(body.contains("trap \":\" QUIT"))
-        assertTrue(body.contains("hc attach --history 1000 \"\$ADDR\""))
+        assertEquals("sh ~/.cache/termish/hc-switch.sh tok_1bad", auto)
+        assertTrue(auto.length < 128, "PTY 启动命令必须极短，避免触发 macOS 1024 字节 MAX_CANON 截断")
 
         val explicit = HerdrCoreManager.switcherCommand("tok_2", initialAddress = "t15;rm")
-        assertTrue(explicit.contains("printf \"%s\" \"t15rm\" > \"\$TARGET\""))
+        assertEquals("sh ~/.cache/termish/hc-switch.sh tok_2 t15rm", explicit)
+        assertTrue(explicit.length < 128)
+
+        val install = HerdrCoreManager.installSwitcherScriptCommand()
+        assertTrue(install.contains("hc-switch.sh"))
+        assertTrue(install.contains("trap ':' QUIT"))
+        assertTrue(install.contains("hc attach --history 1000 \"\$ADDR\""))
     }
 
     @Test
@@ -63,5 +65,38 @@ class HerdrCoreManagerTest {
         assertEquals(HerdrSwitchResult.QUEUED, HerdrCoreManager.parseSwitchResult("HERDR_SWITCH:QUEUED\n"))
         assertEquals(HerdrSwitchResult.RESTART, HerdrCoreManager.parseSwitchResult("HERDR_SWITCH:RESTART"))
         assertEquals(HerdrSwitchResult.RESTART, HerdrCoreManager.parseSwitchResult(""))
+    }
+
+    @Test
+    fun parsesStatusStringAndObjectAndSummarizesAgents() {
+        val raw =
+            """
+            {"terminals":[
+              {"address":"t1","agent":"zsh","cwd":"/tmp","state":"live","where":"~ / 1"},
+              {"address":"t2","agent":"antigravity","cwd":"/work","state":"live","status":"working","where":"work / 1"},
+              {"address":"t3","agent":"pi","cwd":"/work","state":"live","status":{"state":"blocked"},"where":"work / 2"},
+              {"address":"t4","agent":"codex","cwd":"/work","state":"live","status":"done","where":"work / 3"}
+            ]}
+            """.trimIndent()
+        val list = HerdrCoreManager.parseHcListJson(raw)
+        assertEquals(4, list.size)
+        assertEquals("live", list[0].effectiveStatus)
+        assertEquals("working", list[1].effectiveStatus)
+        assertEquals("blocked", list[2].effectiveStatus)
+        assertEquals("done", list[3].effectiveStatus)
+
+        val summary = summarizeHerdrAgents(list)
+        assertEquals(4, summary.total)
+        assertEquals(1, summary.working)
+        assertEquals(1, summary.blocked)
+        assertEquals(0, summary.error)
+        assertEquals("1 blocked · 1 working", summary.label)
+        assertTrue(summary.hasAlert)
+        assertTrue(summary.hasWorking)
+
+        val idleSummary = summarizeHerdrAgents(listOf(list[0], list[3]))
+        assertEquals("idle", idleSummary.label)
+        assertFalse(idleSummary.hasAlert)
+        assertFalse(idleSummary.hasWorking)
     }
 }
