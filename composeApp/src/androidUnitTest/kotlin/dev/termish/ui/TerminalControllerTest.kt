@@ -1245,4 +1245,153 @@ class TerminalControllerTest {
         assertTrue(!c.moshNeedsSudoPassword, "安装成功应退出密码输入态")
         c.destroy()
     }
+
+    @Test
+    fun networkChangeInterruptsStalledConnectingAndReconnects() {
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        var firstClosed = false
+        val firstSession =
+            object : SshSession {
+                override fun connectAndStart(
+                    columns: Int,
+                    rows: Int,
+                ): SessionInfo {
+                    firstEntered.countDown()
+                    releaseFirst.await(5, TimeUnit.SECONDS)
+                    throw RuntimeException("aborted by network change")
+                }
+
+                override fun resize(
+                    columns: Int,
+                    rows: Int,
+                    widthPx: Int,
+                    heightPx: Int,
+                ) = Unit
+
+                override fun sendData(data: ByteArray) = Unit
+
+                override fun connectAndRun(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandResult = throw UnsupportedOperationException()
+
+                override fun runCommandDetailed(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandOutput? = null
+
+                override fun startExec(
+                    command: String,
+                    columns: Int,
+                    rows: Int,
+                ): SshExecChannel? = null
+
+                override fun close() {
+                    firstClosed = true
+                    releaseFirst.countDown()
+                }
+
+                override fun isActive(): Boolean = !firstClosed
+            }
+        val secondSession = FakeSsh()
+        val calls = AtomicInteger(0)
+        val c =
+            TerminalController(host(), "pw", null, repo(), autoReconnect = true) { _, cb ->
+                if (calls.incrementAndGet() == 1) {
+                    firstSession
+                } else {
+                    secondSession.callbacks = cb
+                    secondSession
+                }
+            }
+
+        c.connect(80, 24)
+        assertTrue(firstEntered.await(3, TimeUnit.SECONDS), "首次建连应进入阻塞态")
+        assertEquals(ConnStatus.CONNECTING, c.status)
+
+        // 模拟在卡死建连途中切换网络：应立刻中断旧连接并按新网络重连成功
+        c.onNetworkChanged(NetworkChangeKind.DEFAULT_NETWORK_CHANGED)
+        awaitStatus(c, ConnStatus.CONNECTED)
+
+        assertTrue(firstClosed, "旧建连会话应被立即关闭打断")
+        assertEquals(2, calls.get(), "网络切换后应发起新连接")
+        assertTrue(c.session === secondSession)
+        c.destroy()
+    }
+
+    @Test
+    fun herdrCoreManagerInvalidateAllClosesCachedSessionAndForcesReconnect() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        val created = mutableListOf<FakeSsh>()
+        val hcJson = """{"terminals":[{"address":"t1","agent":"pi","cwd":"/tmp","state":"live","where":"w / 1"}]}"""
+        HerdrCoreManager.sessionFactory = { _, cb ->
+            val s =
+                object : SshSession {
+                    val delegate = FakeSsh(commandHandler = { hcJson }).also { it.callbacks = cb }
+
+                    override fun connectAndStart(
+                        columns: Int,
+                        rows: Int,
+                    ): SessionInfo = delegate.connectAndStart(columns, rows)
+
+                    override fun connectAuthOnly(): SessionInfo = SessionInfo("SSH-2.0-fake", HostKeyInfo("ssh-ed25519", "SHA256:test", "md5"), "kex")
+
+                    override fun resize(
+                        columns: Int,
+                        rows: Int,
+                        widthPx: Int,
+                        heightPx: Int,
+                    ) = Unit
+
+                    override fun sendData(data: ByteArray) = Unit
+
+                    override fun connectAndRun(
+                        command: String,
+                        timeoutMs: Long,
+                    ): CommandResult = throw UnsupportedOperationException()
+
+                    override fun runCommandDetailed(
+                        command: String,
+                        timeoutMs: Long,
+                    ): CommandOutput? = delegate.runCommandDetailed(command, timeoutMs)
+
+                    override fun startExec(
+                        command: String,
+                        columns: Int,
+                        rows: Int,
+                    ): SshExecChannel? = null
+
+                    override fun close() = delegate.close()
+
+                    override fun isActive(): Boolean = delegate.isActive()
+                }
+            created += s.delegate
+            s
+        }
+
+        try {
+            val h = host()
+            val r = repo()
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                val first = HerdrCoreManager.listTerminals(h, r).getOrThrow()
+                val second = HerdrCoreManager.listTerminals(h, r).getOrThrow()
+                assertEquals(1, first.size)
+                assertEquals(1, second.size)
+                assertEquals(1, created.size, "同一网络下应复用常驻会话")
+                assertFalse(created[0].closed)
+
+                HerdrCoreManager.invalidateAllNow()
+                assertTrue(created[0].closed, "invalidateAllNow 应关闭旧常驻会话")
+
+                val third = HerdrCoreManager.listTerminals(h, r).getOrThrow()
+                assertEquals(1, third.size)
+                assertEquals(2, created.size, "清理后下次请求应建立全新会话")
+                HerdrCoreManager.invalidateAllNow()
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
 }

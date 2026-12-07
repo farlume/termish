@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [1.8.41] - 2026-12-07
+
+### 修复
+
+- **修复 Android 切网或 DDNS 变更后 SSH 持续转圈、需开关飞行模式/Wi-Fi 才能连上的问题**：
+  - `SshSessionSshj` 绑定当前活跃网络 `ConnectivityManager.activeNetwork.socketFactory`，Android 10+ 域名解析走 `DnsResolver.FLAG_NO_CACHE_LOOKUP` 绕过系统陈旧 DNS 缓存，并对多候选地址依次回退连接
+  - SSH 握手阶段（Banner / KEX / 认证 / 开 PTY）启用有限读超时，避免半开链路在 `soTimeout=0` 下永久阻塞；建连进入交互 shell 后再切回长连接读超时
+  - 追踪底层 `Socket`，`close()` 时立即取消在途 DNS 并通过独立 IO 线程强关 socket，毫秒级打断卡死的建连与握手
+  - `SessionConnector` 在 `CONNECTING` 状态下收到默认网络切换事件时立即中断旧建连并按新网络重建，不再跳过干等超时
+  - `HerdrCoreManager` 新增非阻塞 `invalidateAll()` 并在默认网络切换及回前台恢复时清理陈旧常驻连接，避免半开死连接占锁拖死 Herdr 终端列表
+
 ## [1.8.40] - 2026-12-06
 
 ### 修复与优化
@@ -946,7 +957,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.40...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.41...HEAD
+[1.8.41]: https://github.com/farlume/termish/compare/v1.8.40...v1.8.41
 [1.8.40]: https://github.com/farlume/termish/compare/v1.8.39...v1.8.40
 [1.8.39]: https://github.com/farlume/termish/compare/v1.8.38...v1.8.39
 [1.8.38]: https://github.com/farlume/termish/compare/v1.8.37...v1.8.38

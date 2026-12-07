@@ -82,7 +82,9 @@ import dev.termish.ssh.createSftpSession
 import dev.termish.ui.theme.TerminalThemes
 import dev.termish.ui.theme.TermishTheme
 import dev.termish.util.BackgroundProtectionVendor
+import dev.termish.util.ForegroundSshRecovery
 import dev.termish.util.LocalTerminalFont
+import dev.termish.util.NetworkChangeKind
 import dev.termish.util.SessionKeepAlive
 import dev.termish.util.TermLog
 import dev.termish.util.TerminalFont
@@ -822,6 +824,10 @@ fun AppRoot(repository: HostRepository) {
     // Android 由前台服务保活，对应实现为空操作。
     val disposeNetwork =
         observeNetworkChange { kind ->
+            // 默认网络切换时清掉 HerdrCoreManager 缓存的常驻 SSH 连接，避免半开死连接卡死列表
+            if (kind == NetworkChangeKind.DEFAULT_NETWORK_CHANGED) {
+                HerdrCoreManager.invalidateAll()
+            }
             // 网络事件：SSH 对默认网络变化先探测再决定是否重连；mosh 靠 UDP 漫游自愈
             // （实现与 NetworkChangeKind 注释一致：mosh 仅客户端异常退出时才走自动重连）
             sessionManager.sessions.forEach { it.onNetworkChanged(kind) }
@@ -855,6 +861,9 @@ fun AppRoot(repository: HostRepository) {
                     // 先读取恢复策略再重建服务登记：Android 的 VERIFY 依据是“后台期间
                     // 服务曾被停”，登记恢复后 isActive 会变化，但仍需验证旧 socket。
                     val recovery = SessionKeepAlive.foregroundSshRecovery()
+                    if (recovery != ForegroundSshRecovery.KEEP) {
+                        HerdrCoreManager.invalidateAll()
+                    }
                     if (!SessionKeepAlive.isActive()) {
                         sessionManager.restoreKeepAliveRegistrations()
                     }

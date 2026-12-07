@@ -1,10 +1,15 @@
 package dev.termish.ssh
 import dev.termish.util.TermLog
+import java.io.IOException
 import java.io.StringReader
+import java.net.InetAddress
+import java.net.Socket
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,9 +66,13 @@ class SshSessionSshj(
     // 导致 stdout 永久饿死（画面卡死、输入输出全无响应）。各路阻塞读必须运行在独立 IO 线程。
     private val callbackMutex = Mutex()
 
-    private val closed =
-        java.util.concurrent.atomic
-            .AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    private val activeSocketRef = AtomicReference<Socket?>(null)
+    private val dnsCancelRef = AtomicReference<(() -> Unit)?>(null)
+
+    /** 可测试注入点：生产默认走 [AndroidNetworkResolver.resolve]。 */
+    internal var targetResolver: (String, Long, (((() -> Unit)?) -> Unit)) -> AndroidNetworkResolver.ResolvedTarget =
+        AndroidNetworkResolver::resolve
 
     private var hostKeyInfo: HostKeyInfo? = null
     private var serverVersion: String = ""
@@ -79,6 +88,7 @@ class SshSessionSshj(
         s.allocatePTY(connection.terminalType, columns, rows, 0, 0, emptyMap())
         val sh = s.startShell()
         shell = sh
+        applySteadyReadTimeout()
         callbacks.onTraceStep("shell")
 
         startReaders(sh)
@@ -92,6 +102,7 @@ class SshSessionSshj(
     override fun connectAuthOnly(): SessionInfo? {
         try {
             connectTransport()
+            applySteadyReadTimeout()
             return SessionInfo(
                 serverVersion = serverVersion,
                 hostKey = hostKeyInfo,
@@ -103,7 +114,61 @@ class SshSessionSshj(
         }
     }
 
+    private fun applySteadyReadTimeout() {
+        val steady = readTimeoutMs.toInt()
+        client.setTimeout(steady)
+        runCatching { activeSocketRef.get()?.soTimeout = steady }
+    }
+
+    /**
+     * 按解析出的候选地址依次建连：单个地址 TCP 不通（例如旧 IPv6 / 双栈中不可达地址）时
+     * 立刻切换到下一地址，不再像 `InetAddress.getByName` 那样只赌首条缓存地址。
+     */
+    private fun connectWithFallback(
+        addresses: List<InetAddress>,
+        port: Int,
+        totalTimeoutMs: Int,
+    ) {
+        if (addresses.isEmpty()) {
+            client.setConnectTimeout(totalTimeoutMs)
+            client.connect(connection.host, port)
+            return
+        }
+        val deadline = System.currentTimeMillis() + totalTimeoutMs
+        var lastError: Exception? = null
+        for (i in addresses.indices) {
+            if (closed.get()) throw IOException("SSH session closed")
+            val addr = addresses[i]
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L).toInt()
+            val attemptTimeout =
+                if (addresses.size == 1) {
+                    totalTimeoutMs
+                } else {
+                    val left = addresses.size - i
+                    (remaining / left).coerceAtLeast(minOf(remaining, 3_000))
+                }
+            client.setConnectTimeout(attemptTimeout)
+            try {
+                client.connect(addr, port)
+                return
+            } catch (e: Exception) {
+                lastError = e
+                // 若 TCP 已建连（失败发生在 Banner/KEX 阶段）或已被外部关闭，不再用同一 SSHClient 重试
+                if (closed.get() || client.isConnected || i == addresses.lastIndex) {
+                    throw e
+                }
+                runCatching { activeSocketRef.getAndSet(null)?.close() }
+                TermLog.d("ssh") {
+                    "connect ${addr.hostAddress}:$port failed (${e.message}), trying next (${i + 2}/${addresses.size})"
+                }
+            }
+        }
+        throw lastError ?: IOException("Unable to connect to ${connection.host}:$port")
+    }
+
     private fun connectTransport() {
+        if (closed.get()) throw IOException("SSH session closed")
+
         client.addHostKeyVerifier(
             object : HostKeyVerifier {
                 override fun verify(
@@ -129,10 +194,23 @@ class SshSessionSshj(
             },
         )
 
-        client.setConnectTimeout(connection.connectTimeoutMillis.toInt())
-        client.setTimeout(readTimeoutMs.toInt()) // 交互 shell=0 不限时；SFTP 请求-响应式限时
+        val totalTimeoutMs = connection.connectTimeoutMillis.toInt().coerceAtLeast(1_000)
+        // 握手阶段（Banner/KEX/认证/开 PTY）必须设有限读超时：
+        // 交互 shell 的 readTimeoutMs=0 若在 connect() 前就生效，TCP 连上但对端/中间设备
+        // 丢弃 Banner 或 KEX 包时会永久卡死，只能靠开关飞行模式由内核强杀 socket 才能恢复。
+        val handshakeTimeoutMs = if (readTimeoutMs > 0L) readTimeoutMs.toInt() else totalTimeoutMs
+        client.setTimeout(handshakeTimeoutMs)
+        client.transport.timeoutMs = handshakeTimeoutMs
+        client.connection.timeoutMs = handshakeTimeoutMs
 
-        client.connect(connection.host, connection.port)
+        val resolved =
+            targetResolver(connection.host, totalTimeoutMs.toLong()) { cancel ->
+                dnsCancelRef.set(cancel)
+            }
+        if (closed.get()) throw IOException("SSH session closed")
+
+        client.socketFactory = TrackingSocketFactory(resolved.socketFactory, activeSocketRef, closed)
+        connectWithFallback(resolved.addresses, connection.port, totalTimeoutMs)
         // sshj 的 connect() 阻塞到 KEX 完成：TCP 与 KEX 合并为一个阶段
         callbacks.onTraceStep("tcp+kex")
         serverVersion = client.transport.serverVersion
@@ -633,6 +711,16 @@ class SshSessionSshj(
     }
 
     override fun close() {
+        val firstClose = closed.compareAndSet(false, true)
+        // 立刻取消在途 DNS 查询并强关底层 socket：直接打断阻塞在 TCP connect / KEX / read 上的线程，
+        // 走独立 Dispatchers.IO，避免被单线程 writeDispatcher 阻塞，也避免主线程网络调用异常。
+        runCatching { dnsCancelRef.getAndSet(null)?.invoke() }
+        val rawSocket = activeSocketRef.getAndSet(null)
+        if (rawSocket != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { rawSocket.close() }
+            }
+        }
         scope.launch(writeDispatcher) {
             try {
                 shell?.close()
@@ -647,8 +735,7 @@ class SshSessionSshj(
             } catch (_: Exception) {
             }
         }
-        if (!closed.get()) {
-            closed.set(true)
+        if (firstClose) {
             callbacks.onClosed(null)
         }
     }

@@ -11,7 +11,12 @@ import dev.termish.ssh.SshCallbacks
 import dev.termish.ssh.SshConnection
 import dev.termish.ssh.SshSession
 import dev.termish.ssh.createSshSession
+import dev.termish.util.TermLog
 import dev.termish.util.ioDispatcher
+import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -46,7 +51,37 @@ object HerdrCoreManager {
     private val json = Json { ignoreUnknownKeys = true }
     private val cache = mutableMapOf<String, List<HerdrTerminalItem>>()
     private val sessions = mutableMapOf<String, SshSession>()
+    private val sessionsLock = Mutex()
     private val sessionMutex = Mutex()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher())
+
+    @Volatile
+    private var networkGeneration: Long = 0L
+
+    internal var sessionFactory: (SshConnection, SshCallbacks) -> SshSession = ::createSshSession
+
+    /**
+     * 网络切换或恢复前台时主动清理全部常驻连接：
+     * 不等待 [sessionMutex]，直接摘除并关闭旧会话（底层 socket 立刻中止），
+     * 防止半开死连接占着锁拖死 Herdr 终端列表。
+     */
+    fun invalidateAll() {
+        networkGeneration++
+        cleanupScope.launch { invalidateAllNow() }
+    }
+
+    internal suspend fun invalidateAllNow() {
+        val stale =
+            sessionsLock.withLock {
+                val copy = sessions.values.toList()
+                sessions.clear()
+                copy
+            }
+        if (stale.isNotEmpty()) {
+            TermLog.i("herdr") { "invalidate ${stale.size} cached ssh session(s)" }
+        }
+        stale.forEach { s -> runCatching { s.close() } }
+    }
 
     /** 读取上次成功拉取的终端列表缓存，用于 switch 面板秒开无转圈。 */
     fun cachedTerminals(hostId: String): List<HerdrTerminalItem> = cache[hostId].orEmpty()
@@ -207,8 +242,9 @@ object HerdrCoreManager {
                 privateKeyPem = privateKey,
                 keepAliveSeconds = settings.keepaliveSeconds,
                 terminalType = settings.terminalType,
-                connectTimeoutMillis = 15_000,
+                connectTimeoutMillis = 10_000,
             )
+        var createdSession: SshSession? = null
         val callbacks =
             object : SshCallbacks {
                 override suspend fun onOutput(data: ByteArray) {}
@@ -217,7 +253,14 @@ object HerdrCoreManager {
 
                 override fun onExitStatus(status: Int) {}
 
-                override fun onClosed(reason: String?) {}
+                override fun onClosed(reason: String?) {
+                    val closed = createdSession ?: return
+                    cleanupScope.launch {
+                        sessionsLock.withLock {
+                            if (sessions[host.id] === closed) sessions.remove(host.id)
+                        }
+                    }
+                }
 
                 override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = null
 
@@ -226,7 +269,8 @@ object HerdrCoreManager {
                     return known == null || known == hostKey.fingerprintSha256
                 }
             }
-        val session: SshSession = createSshSession(conn, callbacks)
+        val session: SshSession = sessionFactory(conn, callbacks)
+        createdSession = session
         session.connectAuthOnly() ?: run {
             runCatching { session.close() }
             error("SSH auth-only session unavailable")
@@ -244,18 +288,35 @@ object HerdrCoreManager {
         withContext(ioDispatcher()) {
             sessionMutex.withLock {
                 runCatching {
-                    val existing = sessions[host.id]
+                    val existing = sessionsLock.withLock { sessions[host.id] }
                     if (existing != null) {
                         val out = runCatching { existing.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
                         if (out != null) return@runCatching out
                         runCatching { existing.close() }
-                        sessions.remove(host.id)
+                        sessionsLock.withLock {
+                            if (sessions[host.id] === existing) sessions.remove(host.id)
+                        }
                     }
+                    val gen = networkGeneration
                     val fresh = openAuthOnlySession(host, repository)
-                    sessions[host.id] = fresh
-                    fresh.runCommand(command, timeoutMs = timeoutMs) ?: run {
+                    val cached =
+                        sessionsLock.withLock {
+                            if (networkGeneration == gen) {
+                                sessions[host.id] = fresh
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    val out = fresh.runCommand(command, timeoutMs = timeoutMs)
+                    if (!cached) {
                         runCatching { fresh.close() }
-                        sessions.remove(host.id)
+                    }
+                    out ?: run {
+                        runCatching { fresh.close() }
+                        sessionsLock.withLock {
+                            if (sessions[host.id] === fresh) sessions.remove(host.id)
+                        }
                         error("Remote command failed")
                     }
                 }

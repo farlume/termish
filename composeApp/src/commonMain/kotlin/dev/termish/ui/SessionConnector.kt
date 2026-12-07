@@ -65,6 +65,9 @@ internal class SessionConnector(
         /** 网络切换主动重连的防抖窗口。 */
         private const val NETWORK_DEBOUNCE_MS = 15_000L
 
+        /** 建连途中的网络切换防抖窗口：更短，避免卡在旧网络/旧 IP 上干等超时。 */
+        private const val CONNECTING_NETWORK_DEBOUNCE_MS = 2_000L
+
         /** 前台/网络回调后先让系统默认网络稳定，再做 SSH 端到端心跳。 */
         private const val HEALTH_CHECK_SETTLE_MS = 500L
 
@@ -1206,6 +1209,17 @@ internal class SessionConnector(
             return
         }
         val now = c.nowMs()
+        if (c.status == ConnStatus.CONNECTING) {
+            // 正在旧网络/旧 IP 上建连或退避等待：网络已切换，不受已连接免疫期限制，
+            // 立刻中断卡住的旧建连并按新网络重建。
+            if (c.lastNetworkReconnectAtMs != 0L && now - c.lastNetworkReconnectAtMs < CONNECTING_NETWORK_DEBOUNCE_MS) {
+                TermLog.d("net") { "DEFAULT_NETWORK_CHANGED while CONNECTING: 防抖跳过 ${c.host.name}" }
+                return
+            }
+            c.lastNetworkReconnectAtMs = now
+            forceReconnect(SessionReconnectCause.NETWORK_CHANGED)
+            return
+        }
         if (now < c.networkImmuneUntilMs) {
             TermLog.d("net") { "DEFAULT_NETWORK_CHANGED: 免疫期内跳过 ${c.host.name}" }
             return
@@ -1217,8 +1231,8 @@ internal class SessionConnector(
         c.lastNetworkReconnectAtMs = now
         when (c.status) {
             ConnStatus.CONNECTED -> verifySshConnection(SessionReconnectCause.NETWORK_CHANGED)
-            // 连接/重连已在途中：网络刚切换，等当前流程完成即可（不重置计数）
-            ConnStatus.CONNECTING, ConnStatus.AUTH -> {}
+            // AUTH 阶段：可能正在弹窗等待用户交互，不贸然打断
+            ConnStatus.AUTH -> {}
             else -> {}
         }
     }
