@@ -281,6 +281,7 @@ fn package_macos_helper(
         .arg(&bundle))?;
     let archive = payload.with_extension(format!("upload-{}", std::process::id()));
     run(Command::new("/usr/bin/tar")
+        .env("COPYFILE_DISABLE", "1")
         .arg("-czf")
         .arg(&archive)
         .arg("-C")

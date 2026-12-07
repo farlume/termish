@@ -21,6 +21,7 @@ make test-integration    # transport integration tests (auto-starts local sshd)
 make lint                # Android lint
 make release             # signed release APK + AAB (requires .env signing secrets)
 make bump V=1.0.1        # bump Android and iOS versions (preview: DRY=1)
+make publish V=1.0.1     # sign & upload remote services draft, then push tag (dry-run: DRY=1)
 make ios-native          # one-time cross-compile OpenSSL + libssh2 → iosApp/native/
 make ios-framework       # Kotlin framework (simulator + device debug)
 ```
@@ -115,7 +116,12 @@ make release    # 产物 composeApp/build/outputs/{apk,bundle}/release/
   明确记录 PASS / FAIL / SKIP，不能把未验证的场景报为通过。
 - **发版仍需用户明确授权**：获得「提交/发版」指令后，用 `make bump V=X.Y.Z`
   同步版本，在本地运行 `make release` 并检查签名和产物；检查通过后提交、打
-  `vX.Y.Z` tag，再推送提交和 tag。检查失败先修复，不推送发版 tag。
+  `vX.Y.Z` tag，再执行 **`make publish V=X.Y.Z`**（内部自动以
+  `.github/macos-signing-certificate.sha1` 签名构建四目标 `screenService`、
+  校验 macOS 签名、推送 `main`、创建同名 Draft Release 并上传
+  `Termish-X.Y.Z-remote-services.tar.gz`，全部验证通过后才推送 `vX.Y.Z` tag）。
+  **禁止裸执行 `git push origin vX.Y.Z`**（未先上传签名服务归档会导致 CI 在
+  `Import signed release service payloads` 失败）。检查失败先修复，不推送发版 tag。
 - **CI 仅构建、打包和发布**：自动入口只保留 `v*` tag，另保留手动构建入口；
   `main` 推送和 PR 不触发流水线。tag 推送后直接构建原生服务、打包安装包、发布
   GitHub Release 并同步 R2，不重复运行单元测试、集成测试或 lint。

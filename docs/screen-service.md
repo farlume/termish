@@ -57,7 +57,6 @@ Mac 构建机安装 Xcode SDK、rustup 和四种目标：
 rustup target add aarch64-apple-darwin x86_64-apple-darwin \
   aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 sh scripts/service-build.sh build-screen --all
-sh scripts/service-build.sh build-agent --all
 make screen-service
 ```
 
@@ -73,16 +72,25 @@ Darwin 安装工具包仍支持 `TERMISH_SCREEN_MACOS_SIGN_IDENTITY`，可使用
 归档只包含可分发产物和清单，不包含私钥；CI 不重新签名或降级为 ad hoc。
 本版现有身份为 Apple Development；签名校验与 Developer ID 公证是不同的验证项。
 
-签名机本地完成所有检查、bump 和提交后，用同一证书构建服务及 APK/AAB：
+签名机本地完成所有检查、bump、本地 `make release` 验证并提交打 tag 后，直接运行一键发布命令
+（自动读取 `.github/macos-signing-certificate.sha1` 签名、校验、创建 Draft Release 上传归档，
+全部成功后再推送 `vX.Y.Z` tag 触发 CI）：
 
 ```bash
-TERMISH_SCREEN_MACOS_SIGN_IDENTITY='签名机的固定证书身份' sh scripts/service-build.sh build-screen --all
-sh scripts/service-build.sh build-agent --all
+make publish V=X.Y.Z          # 仅本地演练不上传/不推送：make publish V=X.Y.Z DRY=1
+```
+
+其底层等价于以下步骤：
+
+```bash
+TERMISH_SCREEN_MACOS_SIGN_IDENTITY="$(tr -d '[:space:]' < .github/macos-signing-certificate.sha1)" \
+  sh scripts/service-build.sh build-screen --all
 python3 scripts/remote-payloads.py verify-macos
+sh scripts/service-build.sh pack-screen
 python3 scripts/remote-payloads.py pack /tmp/Termish-X.Y.Z-remote-services.tar.gz "$(git rev-parse HEAD)"
 ```
 
-推送 tag 后立即创建同名 Release 草稿并上传该归档；CI 最多等两分钟，缺包、签名不符或
+先创建同名 Release 草稿并上传该归档，再推送 `vX.Y.Z` tag；CI 缺包、签名不符或
 源码不一致即停止发布。发布任务保留该归档、上传签名 Android 包和摘要后再公开 Release。
 更新签名身份时需明确轮换证书指纹，并重新验证升级授权，不将证书私钥传给 GitHub。
 

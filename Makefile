@@ -64,6 +64,10 @@ release: ## 构建已签名 release APK + AAB（先校验签名机密）
 bump: ## Android / iOS 版本号联动，用法: make bump V=1.0.1（预览: DRY=1）
 	./scripts/bump-version.sh $(if $(DRY),--dry-run,) $(V)
 
+.PHONY: publish
+publish: ## 签名打包远端服务、上传 Draft Release 并推送 tag，用法: make publish V=1.0.1（演练: DRY=1）
+	python3 scripts/publish-release.py $(if $(DRY),--dry-run,) $(if $(SKIP_PUSH),--skip-push,) $(V)
+
 ## ---------- iOS（一次性原生依赖） ----------
 
 .PHONY: ios-native
