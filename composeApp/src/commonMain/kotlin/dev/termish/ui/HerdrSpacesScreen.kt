@@ -115,6 +115,7 @@ fun HerdrSpacesScreen(
     onAttach: (HerdrTerminalItem, Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    activeAddress: String? = null,
     activeSessionProvider: () -> SshSession? = { null },
     awaitingAuth: Boolean = false,
     onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
@@ -230,6 +231,7 @@ fun HerdrSpacesScreen(
                                         title = item.spaceName,
                                         subtitle = "${item.state} · ${item.agent} · ${item.address}",
                                         state = item.state,
+                                        selected = item.address == activeAddress,
                                         onClick = { observe -> onAttach(item, observe) },
                                         onKill = {
                                             scope.launch {
@@ -304,6 +306,7 @@ fun HerdrSpacesScreen(
                                         title = item.tabName,
                                         subtitle = "${item.agent} · ${item.state} · ${item.address}",
                                         state = item.state,
+                                        selected = item.address == activeAddress,
                                         onClick = { observe -> onAttach(item, observe) },
                                         onKill = {
                                             scope.launch {
@@ -422,6 +425,7 @@ private fun SwitchTerminalRow(
     title: String,
     subtitle: String,
     state: String,
+    selected: Boolean = false,
     /** 参数 observe=true 表示只读镜像（不抢占其它客户端的视图）。 */
     onClick: (Boolean) -> Unit,
     onKill: () -> Unit,
@@ -436,6 +440,7 @@ private fun SwitchTerminalRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .background(if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent)
             // 点按 = 接管（可输入）；长按 = 只读镜像（不顶掉桌面端视图）
             .combinedClickable(
                 onClick = { onClick(false) },

@@ -789,7 +789,10 @@ fun AppRoot(repository: HostRepository) {
         // 80x24 起步，herdr/tmux 按错误尺寸布局后再 resize 会整体重排跳动；
         // 直接进终端页等画布量到实际尺寸后建连，首帧即正确布局
         // （纯 shell 预连无此问题——resize 只是把提示符换行）
-        if (target.launchMode == TerminalLaunchMode.HERDR || target.host.startupCommand.isNotBlank()) {
+        if (target.launchMode == TerminalLaunchMode.HERDR ||
+            target.launchMode == TerminalLaunchMode.HERDR_APP ||
+            target.host.startupCommand.isNotBlank()
+        ) {
             currentTab = SessionTab.Terminal(target)
             navigate(Screen.Terminal)
             pendingNavigate = null
@@ -887,8 +890,6 @@ fun AppRoot(repository: HostRepository) {
     // Herdr App（herdr-core）终端内嵌 switch 浮层状态
     var herdrAppHost by remember { mutableStateOf<Host?>(null) }
     var herdrSwitchOpen by remember { mutableStateOf(false) }
-    var herdrActiveTitle by remember { mutableStateOf("") }
-    var herdrActiveSubtitle by remember { mutableStateOf("") }
     var herdrMirror by remember { mutableStateOf<Pair<String, String>?>(null) }
     var homeTab by remember { mutableStateOf(HomeTab.HOSTS) }
     var settingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
@@ -1146,31 +1147,7 @@ fun AppRoot(repository: HostRepository) {
                                                     onOpenHerdrApp = { host ->
                                                         herdrAppHost = host
                                                         herdrSwitchOpen = false
-                                                        val existing =
-                                                            sessionManager.sessions.firstOrNull {
-                                                                it.host.id == host.id &&
-                                                                    (
-                                                                        it.host.startupCommand.contains("hc attach") ||
-                                                                            it.host.startupCommand.contains("exec hc")
-                                                                    )
-                                                            }
-                                                        if (existing != null) {
-                                                            currentTab = SessionTab.Terminal(existing)
-                                                            navigate(Screen.Terminal)
-                                                        } else {
-                                                            val autoAttachCmd =
-                                                                "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; " +
-                                                                    "ADDR=\$(hc ls --json 2>/dev/null | sed -n 's/.*\"address\":\"\\([^\"]*\\)\".*/\\1/p' | head -n1); " +
-                                                                    "if [ -z \"\$ADDR\" ]; then exec hc; fi; " +
-                                                                    "while :; do hc attach --history 1000 \"\$ADDR\"; " +
-                                                                    "echo \"[attach exited: \$?] reattaching in 1s...\"; sleep 1; done"
-                                                            val initialHost =
-                                                                host.copy(
-                                                                    name = "${host.name.ifBlank { host.hostname }} · Herdr",
-                                                                    startupCommand = autoAttachCmd,
-                                                                )
-                                                            openHostTerminal(initialHost, TerminalLaunchMode.SHELL)
-                                                        }
+                                                        openHostTerminal(host, TerminalLaunchMode.HERDR_APP)
                                                     },
                                                 )
 
@@ -1336,10 +1313,10 @@ fun AppRoot(repository: HostRepository) {
                                             it.ownerSessionId == termTab.controller.sessionId
                                         }
                                     }
-                                val isHerdrAppSession =
-                                    (current as? SessionTab.Terminal)?.controller?.host?.let { h ->
-                                        h.startupCommand.contains("hc attach") || h.startupCommand.contains("exec hc")
-                                    } == true
+                                val herdrAppTerminal =
+                                    (current as? SessionTab.Terminal)
+                                        ?.controller
+                                        ?.takeIf { it.launchMode == TerminalLaunchMode.HERDR_APP }
                                 val activeHerdrHost = herdrAppHost?.takeIf { it.id == currentHost.id } ?: currentHost
                                 TerminalScreen(
                                     tabs = tabs,
@@ -1366,6 +1343,7 @@ fun AppRoot(repository: HostRepository) {
                                         // 手动点 tab 是平级切换，不写返回历史；只有“文件管理”等
                                         // 功能入口显式进入二级 tab 时才由入口记录来源。否则
                                         // Terminal → SFTP → Terminal 会把两边都压栈，返回来回跳。
+                                        herdrSwitchOpen = false
                                         currentTab = it
                                     },
                                     onAddSession = {
@@ -1527,14 +1505,14 @@ fun AppRoot(repository: HostRepository) {
                                         }
                                     },
                                     herdrBar =
-                                        if (isHerdrAppSession) {
+                                        if (herdrAppTerminal != null) {
                                             {
                                                 HerdrInlineStatusBar(
                                                     title =
-                                                        herdrActiveTitle.ifEmpty {
+                                                        herdrAppTerminal.herdrAppTitle.ifEmpty {
                                                             currentHost.name.ifBlank { currentHost.hostname }
                                                         },
-                                                    subtitle = herdrActiveSubtitle,
+                                                    subtitle = herdrAppTerminal.herdrAppSubtitle,
                                                     isSwitchOpen = herdrSwitchOpen,
                                                     onSwitch = {
                                                         herdrAppHost = activeHerdrHost
@@ -1546,7 +1524,7 @@ fun AppRoot(repository: HostRepository) {
                                             null
                                         },
                                     herdrOverlay =
-                                        if (isHerdrAppSession && herdrSwitchOpen) {
+                                        if (herdrAppTerminal != null && herdrSwitchOpen) {
                                             {
                                                 val hostControllers =
                                                     sessionManager.sessions.filter { it.host.id == activeHerdrHost.id }
@@ -1557,10 +1535,9 @@ fun AppRoot(repository: HostRepository) {
                                                                 it.status == ConnStatus.AUTH
                                                         }
                                                 val activeHerdrSessionProvider: () -> SshSession? = {
-                                                    val currentCtrl = (currentTab as? SessionTab.Terminal)?.controller
                                                     val preferred =
-                                                        currentCtrl
-                                                            ?.takeIf { it.host.id == activeHerdrHost.id }
+                                                        herdrAppTerminal
+                                                            .takeIf { it.host.id == activeHerdrHost.id }
                                                             ?.session
                                                             ?.takeIf { it.isActive() }
                                                     preferred
@@ -1578,35 +1555,61 @@ fun AppRoot(repository: HostRepository) {
                                                 HerdrSpacesScreen(
                                                     host = activeHerdrHost,
                                                     repository = repository,
+                                                    activeAddress = herdrAppTerminal.herdrAppAddress,
                                                     activeSessionProvider = activeHerdrSessionProvider,
                                                     awaitingAuth = awaitingHerdrAuth,
                                                     onAuthPrompt = herdrAuthPrompt,
                                                     onAttach = { item, observe ->
                                                         herdrSwitchOpen = false
-                                                        herdrActiveTitle = "${item.spaceName} · ${item.tabName}"
-                                                        herdrActiveSubtitle = "${item.state} · ${item.agent}"
                                                         if (observe) {
                                                             // 只读：可滚动回看的文本镜像（不抢占视图、能看历史）
                                                             herdrMirror =
                                                                 item.address to "${item.spaceName} · ${item.tabName}"
                                                             return@HerdrSpacesScreen
                                                         }
-                                                        val attachCmd =
-                                                            HerdrCoreManager.attachCommand(item.address, observe = false)
-                                                        val existing =
-                                                            sessionManager.sessions.firstOrNull {
-                                                                it.host.id == activeHerdrHost.id &&
-                                                                    it.host.startupCommand == attachCmd
+                                                        // 留在原 tab 原地切换 pane，不新建会话也不新建 tab
+                                                        herdrAppTerminal.updateHerdrAppBar(
+                                                            title = "${item.spaceName} · ${item.tabName}",
+                                                            subtitle = "${item.state} · ${item.agent}",
+                                                        )
+                                                        when (herdrAppTerminal.status) {
+                                                            ConnStatus.CONNECTED -> {
+                                                                if (herdrAppTerminal.herdrAppAddress == item.address) {
+                                                                    return@HerdrSpacesScreen
+                                                                }
+                                                                scope.launch {
+                                                                    HerdrCoreManager
+                                                                        .switchTerminal(
+                                                                            host = activeHerdrHost,
+                                                                            repository = repository,
+                                                                            controlToken = herdrAppTerminal.herdrAppControlToken,
+                                                                            address = item.address,
+                                                                            activeSession = activeHerdrSessionProvider(),
+                                                                            onAuthPrompt = herdrAuthPrompt,
+                                                                        ).onSuccess { result ->
+                                                                            herdrAppTerminal.applyHerdrSwitchResult(
+                                                                                address = item.address,
+                                                                                result = result,
+                                                                            )
+                                                                        }.onFailure { err ->
+                                                                            snackbarHostState.showSnackbar(
+                                                                                err.message ?: "Switch failed",
+                                                                            )
+                                                                        }
+                                                                }
                                                             }
-                                                        if (existing != null) {
-                                                            currentTab = SessionTab.Terminal(existing)
-                                                        } else {
-                                                            val attachedHost =
-                                                                activeHerdrHost.copy(
-                                                                    name = "${item.spaceName} · ${item.tabName}",
-                                                                    startupCommand = attachCmd,
-                                                                )
-                                                            openHostTerminal(attachedHost, TerminalLaunchMode.SHELL)
+                                                            ConnStatus.CLOSED,
+                                                            ConnStatus.ERROR,
+                                                            -> {
+                                                                herdrAppTerminal.setPendingHerdrAppAddress(item.address)
+                                                                herdrAppTerminal.reconnect()
+                                                            }
+                                                            ConnStatus.IDLE,
+                                                            ConnStatus.CONNECTING,
+                                                            ConnStatus.AUTH,
+                                                            -> {
+                                                                herdrAppTerminal.setPendingHerdrAppAddress(item.address)
+                                                            }
                                                         }
                                                     },
                                                     onBack = { herdrSwitchOpen = false },

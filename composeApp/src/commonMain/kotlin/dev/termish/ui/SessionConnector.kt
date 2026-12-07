@@ -236,6 +236,7 @@ internal class SessionConnector(
 
     private fun doConnect() {
         val generation = ++c.connectionGeneration
+        if (c.launchHerdrApp) c.rotateHerdrAppControlToken()
         val t0 = c.nowMs()
         TermLog.i("ssh") {
             "connect start ${c.host.name} ${c.host.hostname}:${c.host.port} mode=${c.host.connectionMode} attempt=${c.reconnectAttempts} timeout=${newConnection().connectTimeoutMillis}ms"
@@ -857,20 +858,24 @@ internal class SessionConnector(
         c.moshNeedsInstall = false
         c.moshNeedsSudoPassword = false
         c.moshDegradedToSsh = true
-        val cmd =
-            if (c.launchHerdr) {
-                c.herdrBin
-            } else {
-                c.host.startupCommand
-                    .trim()
-                    .takeIf { it.isNotBlank() }
-            }
-        if (cmd != null) {
-            if (c.launchHerdr) {
-                // herdr 注入统一走延迟 + 清屏路径（防 MOTD 迟到输出顶掉画面）
-                sendHerdrLaunch(c.session ?: return)
-            } else {
-                c.session?.sendData((cmd + "\n").encodeToByteArray())
+        if (c.launchHerdrApp) {
+            sendHerdrAppLaunch { bytes -> c.session?.sendData(bytes) }
+        } else {
+            val cmd =
+                if (c.launchHerdr) {
+                    c.herdrBin
+                } else {
+                    c.host.startupCommand
+                        .trim()
+                        .takeIf { it.isNotBlank() }
+                }
+            if (cmd != null) {
+                if (c.launchHerdr) {
+                    // herdr 注入统一走延迟 + 清屏路径（防 MOTD 迟到输出顶掉画面）
+                    sendHerdrLaunch(c.session ?: return)
+                } else {
+                    c.session?.sendData((cmd + "\n").encodeToByteArray())
+                }
             }
         }
         c.frame++
@@ -928,6 +933,8 @@ internal class SessionConnector(
         if (sendStartup) {
             if (c.launchHerdr) {
                 sendHerdrLaunch(s)
+            } else if (c.launchHerdrApp) {
+                sendHerdrAppLaunch { bytes -> s.sendData(bytes) }
             } else {
                 val cmd =
                     c.host.startupCommand
@@ -941,6 +948,12 @@ internal class SessionConnector(
         // 安装成功后由 installHerdr 显式启动。stop 由 controller.close() 统一收口。
         if (c.launchHerdr) c.startHerdrMonitor()
         c.frame++
+    }
+
+    /** 下发 Herdr App 单 Tab 原地切换循环（前导空格避开 shell history 污染）。 */
+    private fun sendHerdrAppLaunch(send: (ByteArray) -> Unit) {
+        c.herdrAppLaunchedAtMs = c.nowMs()
+        send(" ${c.herdrAppStartupCommand()}\n".encodeToByteArray())
     }
 
     /**
@@ -1058,9 +1071,11 @@ internal class SessionConnector(
             delay(MOSH_STABLE_RESET_MS)
             if (c.status == ConnStatus.CONNECTED) c.reconnectAttempts = 0
         }
-        // 启动命令仅普通会话发送：herdr 工作台下 mosh-server 直接跑 herdr
+        // 启动命令仅普通/Herdr App 会话发送：herdr 工作台下 mosh-server 直接跑 herdr
         // （`-- herdr`），再发启动命令会打进 herdr TUI 的输入流
-        if (!c.launchHerdr && c.host.startupCommand.isNotBlank()) {
+        if (c.launchHerdrApp) {
+            sendHerdrAppLaunch { bytes -> client.sendData(bytes) }
+        } else if (!c.launchHerdr && c.host.startupCommand.isNotBlank()) {
             client.sendData((c.host.startupCommand.trim() + "\n").encodeToByteArray())
         }
         c.frame++
@@ -1073,11 +1088,11 @@ internal class SessionConnector(
      * herdr 会像收到终端应答一样解析。
      */
     private fun prepareThemeSync() {
-        // 仅 TUI 会话（herdr 工作台 / 配置了启动命令的 herdr、tmux 等）才注入：
+        // 仅 TUI 会话（herdr 工作台 / Herdr App / 配置了启动命令的 herdr、tmux 等）才注入：
         // 注入的 OSC 应答会作为「用户输入」送达远端 shell，普通 shell（bash
         // readline）不解析 OSC，会把 ESC]10;… 原样回显成特殊字符。有 TUI 才
         // 会查询终端主题，注入才安全有效。
-        if (!c.host.moshThemeSync || (!c.launchHerdr && c.host.startupCommand.isBlank())) return
+        if (!c.host.moshThemeSync || (!c.launchHerdr && !c.launchHerdrApp && c.host.startupCommand.isBlank())) return
         c.moshThemePayload = c.emulator.buildThemeSyncPayload()
         c.moshThemeInjected = false
     }

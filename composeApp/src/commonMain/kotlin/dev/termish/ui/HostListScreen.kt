@@ -759,7 +759,7 @@ private fun HostMoreMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Herdr App") },
+                text = { Text(s.hostsActionHerdrApp) },
                 leadingIcon = {
                     Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                 },
@@ -840,10 +840,10 @@ private fun HostMoreMenu(
                         DropdownMenuItem(
                             text = {
                                 val launchLabel =
-                                    if (item.controller.launchMode == TerminalLaunchMode.HERDR) {
-                                        s.hostsActionHerdr
-                                    } else {
-                                        s.hostsActionTerminal
+                                    when (item.controller.launchMode) {
+                                        TerminalLaunchMode.HERDR -> s.hostsActionHerdr
+                                        TerminalLaunchMode.HERDR_APP -> s.hostsActionHerdrApp
+                                        TerminalLaunchMode.SHELL -> s.hostsActionTerminal
                                     }
                                 Text(
                                     "$launchLabel · ${formatSessionCreatedAt(item.createdAt)}",

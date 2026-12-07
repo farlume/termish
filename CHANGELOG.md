@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [1.8.43] - 2026-12-08
+
+### 修复
+
+- **修复 Herdr App 模式切换或点击同一 pane 时反复新建 Tab 的问题**：
+  - 新增 `TerminalLaunchMode.HERDR_APP` 启动模式与单 Tab 原地切换控制循环，在当前 Tab 内复用同一 SSH 连接直接切换 `hc attach` 目标 pane，不再新建会话或多余 Tab
+  - 点击当前已附着的同一 pane 时直接跳过 detach（零闪烁），切换不同 pane 时经带外 `exec` 写入目标并仅发送单个 `Ctrl+\` 原地切换且清空旧屏与 scrollback
+  - 状态条标题与当前附着地址改为按 Tab 独立持有，断线重连和重启恢复保留 `HERDR_APP` 模式并自动回到上次选中的 pane；`switch` 列表高亮当前 pane
+
 ## [1.8.42] - 2026-12-07
 
 ### 修复
@@ -966,7 +975,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.42...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.43...HEAD
+[1.8.43]: https://github.com/farlume/termish/compare/v1.8.42...v1.8.43
 [1.8.42]: https://github.com/farlume/termish/compare/v1.8.41...v1.8.42
 [1.8.41]: https://github.com/farlume/termish/compare/v1.8.40...v1.8.41
 [1.8.40]: https://github.com/farlume/termish/compare/v1.8.39...v1.8.40

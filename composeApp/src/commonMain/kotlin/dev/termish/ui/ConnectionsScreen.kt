@@ -185,10 +185,10 @@ fun ConnectionsScreen(
                                                 "${host.username}@${host.hostname} · ${s.hostsActionScreen}"
                                             is HostSessionItem.Terminal -> {
                                                 val launchLabel =
-                                                    if (item.controller.launchMode == TerminalLaunchMode.HERDR) {
-                                                        s.hostsActionHerdr
-                                                    } else {
-                                                        s.hostsActionTerminal
+                                                    when (item.controller.launchMode) {
+                                                        TerminalLaunchMode.HERDR -> s.hostsActionHerdr
+                                                        TerminalLaunchMode.HERDR_APP -> s.hostsActionHerdrApp
+                                                        TerminalLaunchMode.SHELL -> s.hostsActionTerminal
                                                     }
                                                 "${host.username}@${host.hostname}:${host.port} · $launchLabel"
                                             }

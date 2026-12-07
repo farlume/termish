@@ -1935,10 +1935,10 @@ private fun TerminalTabBar(
                         val typeLabel =
                             when (tab) {
                                 is SessionTab.Terminal ->
-                                    if (tab.controller.launchMode == TerminalLaunchMode.HERDR) {
-                                        s.hostsActionHerdr
-                                    } else {
-                                        s.hostsActionTerminal
+                                    when (tab.controller.launchMode) {
+                                        TerminalLaunchMode.HERDR -> s.hostsActionHerdr
+                                        TerminalLaunchMode.HERDR_APP -> s.hostsActionHerdrApp
+                                        TerminalLaunchMode.SHELL -> s.hostsActionTerminal
                                     }
                                 is SessionTab.Sftp -> s.hostsActionFiles
                                 is SessionTab.Screen -> s.hostsActionScreen

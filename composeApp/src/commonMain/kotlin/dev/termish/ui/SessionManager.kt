@@ -143,13 +143,19 @@ class SessionManager(
         repository.loadRecentTerminalEntries().forEach { entry ->
             val host = byId[entry.hostId] ?: return@forEach
             val (pw, key) = resolveCredentials(host)
+            val launchMode =
+                when {
+                    entry.launchHerdrApp -> TerminalLaunchMode.HERDR_APP
+                    entry.launchHerdr -> TerminalLaunchMode.HERDR
+                    else -> TerminalLaunchMode.SHELL
+                }
             TerminalController(
                 host,
                 pw,
                 key,
                 repository,
                 autoReconnect,
-                launchMode = if (entry.launchHerdr) TerminalLaunchMode.HERDR else TerminalLaunchMode.SHELL,
+                launchMode = launchMode,
                 strings = strings,
                 createdAt = entry.createdAt.takeIf { it > 0L } ?: Clock.System.now().toEpochMilliseconds(),
             ).also {
@@ -184,6 +190,7 @@ class SessionManager(
                     hostId = it.host.id,
                     launchHerdr = it.launchMode == TerminalLaunchMode.HERDR,
                     createdAt = it.createdAt,
+                    launchHerdrApp = it.launchMode == TerminalLaunchMode.HERDR_APP,
                 )
             },
         )

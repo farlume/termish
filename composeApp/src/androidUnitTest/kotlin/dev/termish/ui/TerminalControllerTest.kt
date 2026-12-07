@@ -1513,4 +1513,103 @@ class TerminalControllerTest {
             HerdrCoreManager.sessionFactory = origFactory
         }
     }
+
+    @Test
+    fun herdrAppModeLaunchesSwitcherAndSwitchesInPlaceWithoutNewSession() {
+        val repo = repo()
+        val fakes = mutableListOf<FakeSsh>()
+        val controller =
+            TerminalController(
+                host = host(),
+                password = "pw",
+                privateKeyPem = null,
+                repository = repo,
+                autoReconnect = false,
+                launchMode = TerminalLaunchMode.HERDR_APP,
+            ) { _, cb ->
+                FakeSsh().also {
+                    it.callbacks = cb
+                    fakes += it
+                }
+            }
+
+        try {
+            controller.connect(100, 30)
+            awaitStatus(controller, ConnStatus.CONNECTED)
+            val firstSsh = fakes.single()
+            assertEquals(1, firstSsh.sent.size)
+            val launchCmd = firstSsh.sent[0].decodeToString()
+            assertTrue(launchCmd.startsWith(" sh -c '"))
+            assertTrue(launchCmd.contains("target-${controller.herdrAppControlToken}"))
+
+            // 点同一 pane（SAME）：记录地址但不发 Ctrl+\，零闪烁
+            controller.applyHerdrSwitchResult("t2r", HerdrSwitchResult.SAME)
+            assertEquals("t2r", controller.herdrAppAddress)
+            assertEquals(1, firstSsh.sent.size)
+
+            // 切到新 pane（DETACH）：只发单字节 0x1c（Ctrl+\），不灌任何 shell 文本
+            controller.applyHerdrSwitchResult("t2s", HerdrSwitchResult.DETACH)
+            assertEquals("t2s", controller.herdrAppAddress)
+            assertEquals(2, firstSsh.sent.size)
+            assertContentEquals(byteArrayOf(0x1C), firstSsh.sent[1])
+
+            // 循环正在等待时切换（QUEUED）：不发多余字节
+            controller.applyHerdrSwitchResult("t2t", HerdrSwitchResult.QUEUED)
+            assertEquals("t2t", controller.herdrAppAddress)
+            assertEquals(2, firstSsh.sent.size)
+
+            // 刚建连保护窗口内收到 RESTART 不重复启动；超过窗口后允许原地重启循环
+            controller.applyHerdrSwitchResult("t2v", HerdrSwitchResult.RESTART)
+            assertEquals("t2v", controller.herdrAppAddress)
+            assertEquals(2, firstSsh.sent.size)
+            controller.herdrAppLaunchedAtMs -= TerminalController.HERDR_APP_RESTART_GRACE_MS + 100L
+            controller.applyHerdrSwitchResult("t2v", HerdrSwitchResult.RESTART)
+            assertEquals(3, firstSsh.sent.size)
+            assertTrue(firstSsh.sent[2].decodeToString().contains("\"t2v\" > \"\$TARGET\""))
+
+            // 断开重连：复用同一个 controller，旋转控制令牌并直接附着到最近选中的 pane
+            val tokenBeforeReconnect = controller.herdrAppControlToken
+            controller.close()
+            controller.reconnect()
+            awaitStatus(controller, ConnStatus.CONNECTED)
+            assertEquals(2, fakes.size)
+            assertNotEquals(tokenBeforeReconnect, controller.herdrAppControlToken)
+            val reconnectCmd = fakes[1].sent.single().decodeToString()
+            assertTrue(reconnectCmd.contains("target-${controller.herdrAppControlToken}"))
+            assertTrue(reconnectCmd.contains("\"t2v\" > \"\$TARGET\""))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerSwitchTerminalReusesActiveSessionAndParsesMarkers() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        HerdrCoreManager.sessionFactory = { _, _ -> error("不应另起 auth-only 连接") }
+        try {
+            val active =
+                FakeSsh(
+                    commandHandler = { cmd ->
+                        when {
+                            cmd.contains("'t2r'") -> "HERDR_SWITCH:SAME\n"
+                            cmd.contains("'t2s'") -> "HERDR_SWITCH:DETACH\n"
+                            else -> "HERDR_SWITCH:QUEUED\n"
+                        }
+                    },
+                )
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                assertEquals(
+                    HerdrSwitchResult.SAME,
+                    HerdrCoreManager.switchTerminal(host(), repo(), "tok_a", "t2r", activeSession = active).getOrThrow(),
+                )
+                assertEquals(
+                    HerdrSwitchResult.DETACH,
+                    HerdrCoreManager.switchTerminal(host(), repo(), "tok_a", "t2s", activeSession = active).getOrThrow(),
+                )
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
 }

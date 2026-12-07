@@ -88,7 +88,10 @@ internal fun awaitHostKeyPromptAnswer(deferred: CompletableDeferred<Boolean>): B
 enum class TerminalLaunchMode {
     SHELL,
     HERDR,
+    HERDR_APP,
 }
+
+private fun newHerdrAppControlToken(): String = "s_${Random.nextLong().toULong().toString(36)}"
 
 class TerminalController(
     val host: Host,
@@ -107,6 +110,71 @@ class TerminalController(
     internal val sessionFactory: (SshConnection, SshCallbacks) -> SshSession = ::createSshSession,
 ) {
     internal val launchHerdr: Boolean get() = launchMode == TerminalLaunchMode.HERDR
+    internal val launchHerdrApp: Boolean get() = launchMode == TerminalLaunchMode.HERDR_APP
+
+    /** Herdr App 模式当前附着的 pane 地址（null = 首次进入由远端自动附着首条）。 */
+    var herdrAppAddress by mutableStateOf<String?>(null)
+        internal set
+
+    /** Herdr App 状态条主标题（空间 · 标签名）。 */
+    var herdrAppTitle by mutableStateOf("")
+        internal set
+
+    /** Herdr App 状态条副标题（状态 · agent）。 */
+    var herdrAppSubtitle by mutableStateOf("")
+        internal set
+
+    /** Herdr App 原地切 pane 远端控制文件令牌（仅字母数字下划线，每次建连刷新避免旧僵死进程干扰）。 */
+    internal var herdrAppControlToken: String = newHerdrAppControlToken()
+        private set
+
+    /** 最近一次向 shell 发送 Herdr App 切换循环命令的单调时刻（防刚建连误触发重复启动）。 */
+    internal var herdrAppLaunchedAtMs: Long = 0L
+
+    internal fun rotateHerdrAppControlToken() {
+        herdrAppControlToken = newHerdrAppControlToken()
+    }
+
+    internal fun herdrAppStartupCommand(): String =
+        HerdrCoreManager.switcherCommand(
+            controlToken = herdrAppControlToken,
+            initialAddress = herdrAppAddress,
+        )
+
+    /** 更新 Herdr App 状态条展示元数据（按 tab 独立持有，避免多主机互串）。 */
+    fun updateHerdrAppBar(
+        title: String,
+        subtitle: String,
+    ) {
+        herdrAppTitle = title
+        herdrAppSubtitle = subtitle
+    }
+
+    /** 预先记录待附着的目标 pane（未连接/重连中场景下，待连上后由 startupCommand 直接附着）。 */
+    fun setPendingHerdrAppAddress(address: String) {
+        herdrAppAddress = address
+    }
+
+    /** 应用远端原地切换结果：仅在确实需要 detach 时发送单个 Ctrl+\ (0x1c)，绝不向活跃 pane 灌 shell 文本。 */
+    fun applyHerdrSwitchResult(
+        address: String,
+        result: HerdrSwitchResult,
+    ) {
+        herdrAppAddress = address
+        when (result) {
+            HerdrSwitchResult.SAME,
+            HerdrSwitchResult.QUEUED,
+            -> Unit
+            HerdrSwitchResult.DETACH -> sendBytes(byteArrayOf(0x1C))
+            HerdrSwitchResult.RESTART -> {
+                if (nowMs() - herdrAppLaunchedAtMs >= HERDR_APP_RESTART_GRACE_MS) {
+                    herdrAppLaunchedAtMs = nowMs()
+                    sendText(" ${herdrAppStartupCommand()}\n")
+                }
+            }
+        }
+    }
+
     val buffer = TerminalBuffer(80, 24, maxScrollbackLines = 10_000)
     val emulator = TerminalEmulator(buffer)
     val selection = TerminalSelection(buffer)
@@ -205,6 +273,9 @@ class TerminalController(
         /** DEC 2026 同步更新（?2026h…l）最大暂缓刷新时长：合并大屏整帧重绘，
          *  同时兜底远端异常漏发 ?2026l 时不卡死画面。 */
         private const val SYNC_OUTPUT_MAX_HOLD_MS = 48L
+
+        /** Herdr App 循环刚下发后的保护窗口：期内不因 LPID 尚未落盘而重复下发循环命令。 */
+        internal const val HERDR_APP_RESTART_GRACE_MS = 1_500L
     }
 
     // ---- 传输通道（connector 读写；close 时统一释放）----

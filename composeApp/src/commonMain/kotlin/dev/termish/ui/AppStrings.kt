@@ -92,6 +92,7 @@ class AppStrings(
     val hostsModeMosh: String,
     val hostsActionTerminal: String,
     val hostsActionHerdr: String,
+    val hostsActionHerdrApp: String,
     val hostsActionFiles: String,
     val hostsActionScreen: String,
     // 主机编辑
@@ -699,6 +700,7 @@ private val EnStrings =
         hostsModeMosh = "mosh",
         hostsActionTerminal = "Terminal",
         hostsActionHerdr = "Herdr",
+        hostsActionHerdrApp = "Herdr App",
         hostsActionFiles = "Files",
         hostsActionScreen = "Screen",
         editAddTitle = "Add host",
@@ -1159,6 +1161,7 @@ private val ZhStrings =
         hostsModeMosh = "mosh",
         hostsActionTerminal = "远程终端",
         hostsActionHerdr = "Herdr",
+        hostsActionHerdrApp = "Herdr App",
         hostsActionFiles = "文件管理",
         hostsActionScreen = "远程画面",
         editAddTitle = "添加主机",

@@ -85,6 +85,22 @@ class SessionManagerTest {
     }
 
     @Test
+    fun restoreRecentPreservesHerdrAppLaunchMode() {
+        val r = repo()
+        r.upsertHost(host("a"))
+        val m1 = SessionManager(r)
+        m1.open(host("a"), autoReconnect = true, launchMode = TerminalLaunchMode.HERDR_APP)
+        m1.sessions.forEach { it.destroy() }
+
+        val m2 = SessionManager(r)
+        m2.restoreRecent(r.listHosts(), autoReconnect = true)
+
+        assertEquals(1, m2.sessions.size)
+        assertEquals(TerminalLaunchMode.HERDR_APP, m2.sessions.single().launchMode)
+        m2.sessions.forEach { it.destroy() }
+    }
+
+    @Test
     fun removeDestroysController() {
         val r = repo()
         val m = SessionManager(r)

@@ -44,6 +44,21 @@ data class HerdrTerminalItem(
             }
 }
 
+/** 原地切换 Herdr App pane 的远端状态结果。 */
+enum class HerdrSwitchResult {
+    /** 当前已附着目标 pane，无需 detach/重连。 */
+    SAME,
+
+    /** 已写入新目标且当前处于 attach 中，需向 PTY 发送 Ctrl+\ (0x1c) 触发原地切换。 */
+    DETACH,
+
+    /** 已写入新目标且远端循环当前未附着（已唤醒 sleep），无需发送 Ctrl+\。 */
+    QUEUED,
+
+    /** 远端切换循环未运行（例如被用户退出到 shell），需重新启动循环。 */
+    RESTART,
+}
+
 object HerdrCoreManager {
     private const val PATH_PREFIX =
         "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\""
@@ -122,12 +137,16 @@ object HerdrCoreManager {
             }
     }
 
+    internal fun sanitizeAddress(address: String): String = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
+
+    internal fun sanitizeControlToken(token: String): String = token.replace(Regex("[^A-Za-z0-9_-]"), "").ifEmpty { "default" }
+
     /** 生成在 Termish 终端内 attach 到指定 herdr-core 终端的启动命令。 */
     fun attachCommand(
         address: String,
         observe: Boolean = false,
     ): String {
-        val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
+        val safe = sanitizeAddress(address)
         val flag = if (observe) " --observe" else ""
         // attach 退出（被另一客户端接管 / 链路抖动 / 终端被关）时自动重连，
         // 不把 shell exec 掉；退出原因打印出来便于排查。
@@ -135,6 +154,123 @@ object HerdrCoreManager {
         // 备用屏 TUI（pi 等）在切入备用屏后走自身鼠标滚轮，互不冲突。
         return "$PATH_PREFIX; while :; do hc attach$flag --history 1000 '$safe'; " +
             "echo \"[attach exited: \$?] reattaching in 1s...\"; sleep 1; done"
+    }
+
+    /**
+     * 生成单 Tab 原地切换 Herdr App pane 的常驻控制循环命令。
+     *
+     * 整个脚本包在单引号 `sh -c '...'` 中且内部零单引号（兼容 bash/zsh/sh/dash/fish/nu）；
+     * `trap ":" QUIT` 保证父 sh 自身不被 SIGQUIT 杀掉，同时前台 `hc attach` 仍可正常响应
+     * `0x1c`（Ctrl+\）或 SIGQUIT 退出，并在退出后立即按最新 TARGET 附着到目标 pane。
+     */
+    fun switcherCommand(
+        controlToken: String,
+        initialAddress: String? = null,
+    ): String {
+        val safeToken = sanitizeControlToken(controlToken)
+        val safeInit = initialAddress?.let(::sanitizeAddress).orEmpty()
+        val initLine =
+            if (safeInit.isNotEmpty()) {
+                "printf \"%s\" \"$safeInit\" > \"\$TARGET\"; "
+            } else {
+                ""
+            }
+        val script =
+            "export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH\"; " +
+                "DIR=\"\$HOME/.cache/termish\"; mkdir -p \"\$DIR\"; " +
+                "TARGET=\"\$DIR/target-$safeToken\"; " +
+                "ACTIVE=\"\$DIR/active-$safeToken\"; " +
+                "SPID=\"\$DIR/sleep-$safeToken\"; " +
+                "LPID=\"\$DIR/loop-$safeToken\"; " +
+                "echo \$\$ > \"\$LPID\"; " +
+                "rm -f \"\$ACTIVE\" \"\$SPID\"; " +
+                "trap \":\" QUIT; " +
+                "trap \"rm -f \\\"\$TARGET\\\" \\\"\$ACTIVE\\\" \\\"\$SPID\\\" \\\"\$LPID\\\"\" EXIT HUP INT TERM; " +
+                initLine +
+                "while :; do " +
+                "ADDR=\$(cat \"\$TARGET\" 2>/dev/null); " +
+                "if [ -z \"\$ADDR\" ]; then " +
+                "ADDR=\$(hc ls --json 2>/dev/null | grep -o \"\\\"address\\\":\\\"[^\\\"]*\\\"\" | head -n1 | cut -d\"\\\"\" -f4); " +
+                "[ -n \"\$ADDR\" ] && printf \"%s\" \"\$ADDR\" > \"\$TARGET\"; " +
+                "fi; " +
+                "if [ -z \"\$ADDR\" ]; then " +
+                "rm -f \"\$ACTIVE\"; " +
+                "printf \"\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H\"; " +
+                "echo \"[Herdr App] waiting for terminal (tap switch)...\"; " +
+                "sleep 2 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"; " +
+                "continue; " +
+                "fi; " +
+                "printf \"%s\" \"\$ADDR\" > \"\$ACTIVE\"; " +
+                "printf \"\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H\"; " +
+                "hc attach --history 1000 \"\$ADDR\"; " +
+                "RC=\$?; " +
+                "rm -f \"\$ACTIVE\"; " +
+                "NEXT=\$(cat \"\$TARGET\" 2>/dev/null); " +
+                "if [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ]; then continue; fi; " +
+                "echo \"[attach exited: \$RC] reattaching in 1s...\"; " +
+                "sleep 1 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"; " +
+                "done"
+        return "sh -c '$script'"
+    }
+
+    /** 构造原地切换目标 pane 的带外 exec 命令（写入目标并判断当前是否需要 detach）。 */
+    internal fun switchPaneCommand(
+        controlToken: String,
+        address: String,
+    ): String {
+        val safeToken = sanitizeControlToken(controlToken)
+        val safeAddr = sanitizeAddress(address)
+        return "DIR=\"\$HOME/.cache/termish\"; mkdir -p \"\$DIR\"; " +
+            "TARGET=\"\$DIR/target-$safeToken\"; " +
+            "ACTIVE=\"\$DIR/active-$safeToken\"; " +
+            "SPID=\"\$DIR/sleep-$safeToken\"; " +
+            "LPID=\"\$DIR/loop-$safeToken\"; " +
+            "CUR=\$(cat \"\$ACTIVE\" 2>/dev/null || true); " +
+            "LOOP_PID=\$(cat \"\$LPID\" 2>/dev/null || true); " +
+            "printf '%s' '$safeAddr' > \"\$TARGET\"; " +
+            "if [ -n \"\$LOOP_PID\" ] && kill -0 \"\$LOOP_PID\" 2>/dev/null; then " +
+            "if [ \"\$CUR\" = '$safeAddr' ]; then echo 'HERDR_SWITCH:SAME'; " +
+            "else " +
+            "if [ -f \"\$SPID\" ]; then kill \$(cat \"\$SPID\" 2>/dev/null) 2>/dev/null || true; fi; " +
+            "if [ -n \"\$CUR\" ]; then echo 'HERDR_SWITCH:DETACH'; else echo 'HERDR_SWITCH:QUEUED'; fi; " +
+            "fi; " +
+            "else echo 'HERDR_SWITCH:RESTART'; fi"
+    }
+
+    /** 解析 [switchPaneCommand] 的标准输出（容忍远端 profile 杂输出）。 */
+    internal fun parseSwitchResult(raw: String): HerdrSwitchResult {
+        val marker =
+            raw
+                .lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.startsWith("HERDR_SWITCH:") }
+                ?.removePrefix("HERDR_SWITCH:")
+        return when (marker) {
+            "SAME" -> HerdrSwitchResult.SAME
+            "DETACH" -> HerdrSwitchResult.DETACH
+            "QUEUED" -> HerdrSwitchResult.QUEUED
+            else -> HerdrSwitchResult.RESTART
+        }
+    }
+
+    /** 在不新建 SSH/Tab 的前提下，原地切换指定 Herdr App 会话附着的目标 pane。 */
+    suspend fun switchTerminal(
+        host: Host,
+        repository: HostRepository,
+        controlToken: String,
+        address: String,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
+    ): Result<HerdrSwitchResult> {
+        val cmd = switchPaneCommand(controlToken, address)
+        return runRemote(
+            host = host,
+            repository = repository,
+            command = cmd,
+            timeoutMs = 10_000,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ).map { out -> parseSwitchResult(out) }
     }
 
     suspend fun listTerminals(
