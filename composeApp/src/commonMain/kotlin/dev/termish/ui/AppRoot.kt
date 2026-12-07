@@ -78,6 +78,7 @@ import dev.termish.ssh.HostKeyInfo
 import dev.termish.ssh.SftpSession
 import dev.termish.ssh.SshCallbacks
 import dev.termish.ssh.SshConnection
+import dev.termish.ssh.SshSession
 import dev.termish.ssh.createSftpSession
 import dev.termish.ui.theme.TerminalThemes
 import dev.termish.ui.theme.TermishTheme
@@ -96,6 +97,7 @@ import dev.termish.util.observeAppLifecycle
 import dev.termish.util.observeNetworkChange
 import dev.termish.util.openApplicationSettings
 import dev.termish.util.shouldShowBackgroundProtectionGuide
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1546,9 +1548,39 @@ fun AppRoot(repository: HostRepository) {
                                     herdrOverlay =
                                         if (isHerdrAppSession && herdrSwitchOpen) {
                                             {
+                                                val hostControllers =
+                                                    sessionManager.sessions.filter { it.host.id == activeHerdrHost.id }
+                                                val awaitingHerdrAuth =
+                                                    hostControllers.none { it.session?.isActive() == true } &&
+                                                        hostControllers.any {
+                                                            it.status == ConnStatus.CONNECTING ||
+                                                                it.status == ConnStatus.AUTH
+                                                        }
+                                                val activeHerdrSessionProvider: () -> SshSession? = {
+                                                    val currentCtrl = (currentTab as? SessionTab.Terminal)?.controller
+                                                    val preferred =
+                                                        currentCtrl
+                                                            ?.takeIf { it.host.id == activeHerdrHost.id }
+                                                            ?.session
+                                                            ?.takeIf { it.isActive() }
+                                                    preferred
+                                                        ?: sessionManager.sessions
+                                                            .firstOrNull {
+                                                                it.host.id == activeHerdrHost.id &&
+                                                                    it.session?.isActive() == true
+                                                            }?.session
+                                                }
+                                                val herdrAuthPrompt: suspend (AuthPrompt) -> List<String>? = { prompt ->
+                                                    val req = AuthPromptRequest(prompt)
+                                                    withContext(Dispatchers.Main) { sftpAuth = req }
+                                                    req.deferred.await()
+                                                }
                                                 HerdrSpacesScreen(
                                                     host = activeHerdrHost,
                                                     repository = repository,
+                                                    activeSessionProvider = activeHerdrSessionProvider,
+                                                    awaitingAuth = awaitingHerdrAuth,
+                                                    onAuthPrompt = herdrAuthPrompt,
                                                     onAttach = { item, observe ->
                                                         herdrSwitchOpen = false
                                                         herdrActiveTitle = "${item.spaceName} · ${item.tabName}"
@@ -1590,11 +1622,23 @@ fun AppRoot(repository: HostRepository) {
                 }
 
                 herdrMirror?.let { (addr, mirrorTitle) ->
+                    val mirrorHost = herdrAppHost ?: hosts.firstOrNull() ?: return@let
                     HerdrMirrorScreen(
-                        host = herdrAppHost ?: hosts.firstOrNull() ?: return@let,
+                        host = mirrorHost,
                         repository = repository,
                         address = addr,
                         title = mirrorTitle,
+                        activeSessionProvider = {
+                            sessionManager.sessions
+                                .firstOrNull {
+                                    it.host.id == mirrorHost.id && it.session?.isActive() == true
+                                }?.session
+                        },
+                        onAuthPrompt = { prompt ->
+                            val req = AuthPromptRequest(prompt)
+                            withContext(Dispatchers.Main) { sftpAuth = req }
+                            req.deferred.await()
+                        },
                         onBack = { herdrMirror = null },
                         modifier = Modifier.fillMaxSize(),
                     )

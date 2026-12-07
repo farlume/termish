@@ -140,9 +140,11 @@ object HerdrCoreManager {
     suspend fun listTerminals(
         host: Host,
         repository: HostRepository,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<List<HerdrTerminalItem>> {
         val cmd = "$PATH_PREFIX; command -v hc >/dev/null 2>&1 || { echo 'HC_MISSING'; exit 1; }; hc ls --json"
-        return runRemote(host, repository, cmd, timeoutMs = 15_000).mapCatching { out ->
+        return runRemote(host, repository, cmd, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
             if (out.contains("HC_MISSING")) error("远端未安装 herdr-core (hc)")
             parseHcListJson(out).also { cache[host.id] = it }
         }
@@ -162,10 +164,12 @@ object HerdrCoreManager {
         repository: HostRepository,
         address: String,
         lines: Int = 800,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<String> {
         val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
         val cmd = "$PATH_PREFIX; hc read --json --lines $lines '$safe'"
-        return runRemote(host, repository, cmd, timeoutMs = 15_000).mapCatching { out ->
+        return runRemote(host, repository, cmd, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
             val start = out.indexOf('{')
             val end = out.lastIndexOf('}')
             if (start < 0 || end < start) return@mapCatching ""
@@ -180,6 +184,8 @@ object HerdrCoreManager {
         command: String,
         spaceName: String = "",
         tabName: String = "1",
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<List<HerdrTerminalItem>> {
         val trimmedCwd = cwd.trim()
         val safeCwd = trimmedCwd.replace("'", "'\\''")
@@ -199,7 +205,7 @@ object HerdrCoreManager {
         val labelFlag = " --label 'where=$resolvedSpace / $resolvedTab'"
         val runPart = "hc run --bg --keep$cwdFlag$labelFlag '$safeCmd'"
         val full = "$PATH_PREFIX; $runPart >/dev/null && hc ls --json"
-        return runRemote(host, repository, full, timeoutMs = 15_000).mapCatching { out ->
+        return runRemote(host, repository, full, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
             parseHcListJson(out).also { cache[host.id] = it }
         }
     }
@@ -208,10 +214,12 @@ object HerdrCoreManager {
         host: Host,
         repository: HostRepository,
         address: String,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<List<HerdrTerminalItem>> {
         val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
         val full = "$PATH_PREFIX; hc kill '$safe' >/dev/null 2>&1; hc ls --json"
-        return runRemote(host, repository, full, timeoutMs = 15_000).mapCatching { out ->
+        return runRemote(host, repository, full, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
             parseHcListJson(out).also { cache[host.id] = it }
         }
     }
@@ -219,16 +227,19 @@ object HerdrCoreManager {
     suspend fun installHerdrCore(
         host: Host,
         repository: HostRepository,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<String> {
         val cmd =
             "$PATH_PREFIX; curl -fsSL https://releases.herdr.dev/app/install.sh | sh && " +
                 "(command -v hc >/dev/null 2>&1 && echo OK || echo INSTALLED)"
-        return runRemote(host, repository, cmd, timeoutMs = 120_000)
+        return runRemote(host, repository, cmd, timeoutMs = 120_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt)
     }
 
     private suspend fun openAuthOnlySession(
         host: Host,
         repository: HostRepository,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): SshSession {
         val settings = repository.loadSettings()
         val password = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "password"))
@@ -262,10 +273,12 @@ object HerdrCoreManager {
                     }
                 }
 
-                override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = null
+                override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = onAuthPrompt?.invoke(prompt)
 
                 override fun verifyHostKey(hostKey: HostKeyInfo): Boolean {
-                    val known = host.knownHostFingerprint
+                    val known =
+                        repository.getHost(host.id)?.knownHostFingerprint
+                            ?: host.knownHostFingerprint
                     return known == null || known == hostKey.fingerprintSha256
                 }
             }
@@ -278,16 +291,27 @@ object HerdrCoreManager {
         return session
     }
 
-    /** 复用按 host.id 常驻的已认证 SSH 连接执行 exec 通道，省去每次重新握手；断线自动重连一次。 */
+    /**
+     * 执行远端 `hc` 控制面命令：
+     * 1. 若已有同主机已认证的活跃终端会话 [activeSession]，直接复用其 exec 通道
+     *    （零二次握手、无需为加密私钥/2FA 二次输入口令）；
+     * 2. 否则复用按 host.id 缓存的独立 auth-only 连接，断线自动重连一次并透传 [onAuthPrompt]。
+     */
     private suspend fun runRemote(
         host: Host,
         repository: HostRepository,
         command: String,
         timeoutMs: Long,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<String> =
         withContext(ioDispatcher()) {
             sessionMutex.withLock {
                 runCatching {
+                    if (activeSession != null && activeSession.isActive()) {
+                        val reused = runCatching { activeSession.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
+                        if (reused != null) return@runCatching reused
+                    }
                     val existing = sessionsLock.withLock { sessions[host.id] }
                     if (existing != null) {
                         val out = runCatching { existing.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
@@ -298,7 +322,7 @@ object HerdrCoreManager {
                         }
                     }
                     val gen = networkGeneration
-                    val fresh = openAuthOnlySession(host, repository)
+                    val fresh = openAuthOnlySession(host, repository, onAuthPrompt)
                     val cached =
                         sessionsLock.withLock {
                             if (networkGeneration == gen) {

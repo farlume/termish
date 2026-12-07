@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.termish.data.Host
 import dev.termish.data.HostRepository
+import dev.termish.ssh.AuthPrompt
+import dev.termish.ssh.SshSession
 import kotlinx.coroutines.delay
 
 /**
@@ -43,16 +45,35 @@ fun HerdrMirrorScreen(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    activeSessionProvider: () -> SshSession? = { null },
+    onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
 ) {
     var text by remember(address) { mutableStateOf("") }
     var error by remember(address) { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
 
     LaunchedEffect(address) {
+        // 轮询期间最多触发一次独立认证弹窗，避免取消口令后每 1.5s 反复弹窗打扰用户
+        var promptConsumed = false
         while (true) {
+            val active = activeSessionProvider()
+            val promptCallback: (suspend (AuthPrompt) -> List<String>?)? =
+                if (onAuthPrompt != null && !promptConsumed) {
+                    { prompt ->
+                        promptConsumed = true
+                        onAuthPrompt(prompt)
+                    }
+                } else {
+                    null
+                }
             HerdrCoreManager
-                .readTerminal(host, repository, address)
-                .onSuccess {
+                .readTerminal(
+                    host = host,
+                    repository = repository,
+                    address = address,
+                    activeSession = active,
+                    onAuthPrompt = promptCallback,
+                ).onSuccess {
                     text = it
                     error = null
                 }.onFailure { error = it.message }

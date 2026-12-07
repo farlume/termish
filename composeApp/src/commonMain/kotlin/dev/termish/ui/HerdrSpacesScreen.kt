@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.termish.data.Host
 import dev.termish.data.HostRepository
+import dev.termish.ssh.AuthPrompt
+import dev.termish.ssh.SshSession
 import kotlinx.coroutines.launch
 
 /**
@@ -113,6 +115,9 @@ fun HerdrSpacesScreen(
     onAttach: (HerdrTerminalItem, Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    activeSessionProvider: () -> SshSession? = { null },
+    awaitingAuth: Boolean = false,
+    onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
 ) {
     val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -129,14 +134,26 @@ fun HerdrSpacesScreen(
             if (!silent) loading = true
             error = null
             HerdrCoreManager
-                .listTerminals(host, repository)
-                .onSuccess { terminals = it }
+                .listTerminals(
+                    host = host,
+                    repository = repository,
+                    activeSession = activeSessionProvider(),
+                    onAuthPrompt = onAuthPrompt,
+                ).onSuccess { terminals = it }
                 .onFailure { error = it.message ?: "Failed to query hc" }
             loading = false
         }
     }
 
-    LaunchedEffect(host.id) { refresh(silent = terminals.isNotEmpty()) }
+    LaunchedEffect(host.id, awaitingAuth) {
+        if (awaitingAuth) {
+            // 主终端正在建连/等待用户输入私钥口令或 2FA：暂缓查询，认证完成后自动刷新并复用该连接
+            if (terminals.isEmpty()) loading = true
+            error = null
+        } else {
+            refresh(silent = terminals.isNotEmpty())
+        }
+    }
 
     Box(
         modifier
@@ -167,8 +184,12 @@ fun HerdrSpacesScreen(
                                                 scope.launch {
                                                     installing = true
                                                     HerdrCoreManager
-                                                        .installHerdrCore(host, repository)
-                                                        .onSuccess { snackbar.showSnackbar("herdr-core 安装完成") }
+                                                        .installHerdrCore(
+                                                            host = host,
+                                                            repository = repository,
+                                                            activeSession = activeSessionProvider(),
+                                                            onAuthPrompt = onAuthPrompt,
+                                                        ).onSuccess { snackbar.showSnackbar("herdr-core 安装完成") }
                                                         .onFailure { snackbar.showSnackbar(it.message ?: "安装失败") }
                                                     installing = false
                                                     refresh()
@@ -213,8 +234,13 @@ fun HerdrSpacesScreen(
                                         onKill = {
                                             scope.launch {
                                                 HerdrCoreManager
-                                                    .killTerminal(host, repository, item.address)
-                                                    .onSuccess { terminals = it }
+                                                    .killTerminal(
+                                                        host = host,
+                                                        repository = repository,
+                                                        address = item.address,
+                                                        activeSession = activeSessionProvider(),
+                                                        onAuthPrompt = onAuthPrompt,
+                                                    ).onSuccess { terminals = it }
                                                     .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
                                             }
                                         },
@@ -282,8 +308,13 @@ fun HerdrSpacesScreen(
                                         onKill = {
                                             scope.launch {
                                                 HerdrCoreManager
-                                                    .killTerminal(host, repository, item.address)
-                                                    .onSuccess { terminals = it }
+                                                    .killTerminal(
+                                                        host = host,
+                                                        repository = repository,
+                                                        address = item.address,
+                                                        activeSession = activeSessionProvider(),
+                                                        onAuthPrompt = onAuthPrompt,
+                                                    ).onSuccess { terminals = it }
                                                     .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
                                             }
                                         },
@@ -355,6 +386,8 @@ fun HerdrSpacesScreen(
                                     command = newCmd,
                                     spaceName = fixedSpace ?: spaceInput,
                                     tabName = tabInput,
+                                    activeSession = activeSessionProvider(),
+                                    onAuthPrompt = onAuthPrompt,
                                 ).onSuccess { terminals = it }
                                 .onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
                         }

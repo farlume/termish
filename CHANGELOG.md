@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [1.8.42] - 2026-12-07
+
+### 修复
+
+- **修复加密 SSH 私钥（带口令）下打开 Herdr App `switch` 面板或只读镜像报 `SSH auth-only session unavailable`（#4）**：
+  - `HerdrCoreManager` 优先复用同主机当前已认证且活跃的终端 SSH 会话执行 `hc` 命令，不再强制另起连接导致二次认证失败
+  - 主终端尚在建连/等待输入私钥口令或 2FA 时，`HerdrSpacesScreen` 先等待认证完成再自动刷新列表，避免抢先报错
+  - 无活跃终端会话回退独立 `auth-only` 连接时，`HerdrCoreManager` 透传 `onAuthPrompt` 至全局 `AuthPromptDialog`，完整支持加密私钥口令与 keyboard-interactive / 2FA（只读镜像轮询最多弹一次框避免反复打扰）
+
 ## [1.8.41] - 2026-12-07
 
 ### 修复
@@ -957,7 +966,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.41...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.42...HEAD
+[1.8.42]: https://github.com/farlume/termish/compare/v1.8.41...v1.8.42
 [1.8.41]: https://github.com/farlume/termish/compare/v1.8.40...v1.8.41
 [1.8.40]: https://github.com/farlume/termish/compare/v1.8.39...v1.8.40
 [1.8.39]: https://github.com/farlume/termish/compare/v1.8.38...v1.8.39

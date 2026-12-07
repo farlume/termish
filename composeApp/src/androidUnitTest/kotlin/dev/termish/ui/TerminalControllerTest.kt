@@ -5,10 +5,13 @@ import dev.termish.TermishApplication
 import dev.termish.data.ConnectionMode
 import dev.termish.data.Host
 import dev.termish.data.HostRepository
+import dev.termish.ssh.AuthPrompt
 import dev.termish.ssh.CommandOutput
 import dev.termish.ssh.CommandResult
 import dev.termish.ssh.HostKeyInfo
+import dev.termish.ssh.PromptField
 import dev.termish.ssh.SessionInfo
+import dev.termish.ssh.SshAuthMethod
 import dev.termish.ssh.SshCallbacks
 import dev.termish.ssh.SshExecChannel
 import dev.termish.ssh.SshSession
@@ -1388,6 +1391,122 @@ class TerminalControllerTest {
                 val third = HerdrCoreManager.listTerminals(h, r).getOrThrow()
                 assertEquals(1, third.size)
                 assertEquals(2, created.size, "清理后下次请求应建立全新会话")
+                HerdrCoreManager.invalidateAllNow()
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerReusesActiveSessionWithoutOpeningAuthOnlyConnection() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        val authOnlyCreations = AtomicInteger(0)
+        val hcJson = """{"terminals":[{"address":"t9","agent":"codex","cwd":"/work","state":"live","where":"proj / 1"}]}"""
+        HerdrCoreManager.sessionFactory = { _, _ ->
+            authOnlyCreations.incrementAndGet()
+            error("已有活跃终端会话时不应另起 auth-only 连接")
+        }
+
+        try {
+            val active = FakeSsh(commandHandler = { hcJson })
+            val result =
+                runBlocking {
+                    HerdrCoreManager.invalidateAllNow()
+                    HerdrCoreManager.listTerminals(host(), repo(), activeSession = active).getOrThrow()
+                }
+            assertEquals(1, result.size)
+            assertEquals("t9", result[0].address)
+            assertEquals(0, authOnlyCreations.get(), "复用活跃连接时不应触发独立 SSH 握手")
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerForwardsPassphrasePromptWhenOpeningFallbackSession() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        val hcJson = """{"terminals":[{"address":"t10","agent":"pi","cwd":"/work","state":"live","where":"proj / 2"}]}"""
+        val promptedMethods = mutableListOf<SshAuthMethod>()
+        HerdrCoreManager.sessionFactory = { _, cb ->
+            object : SshSession {
+                val delegate = FakeSsh(commandHandler = { hcJson }).also { it.callbacks = cb }
+
+                override fun connectAndStart(
+                    columns: Int,
+                    rows: Int,
+                ): SessionInfo = delegate.connectAndStart(columns, rows)
+
+                override fun connectAuthOnly(): SessionInfo? {
+                    val answer =
+                        runBlocking {
+                            cb.onPrompt(
+                                AuthPrompt(
+                                    method = SshAuthMethod.PASSPHRASE,
+                                    name = "私钥口令",
+                                    instruction = "请输入口令",
+                                    prompts = listOf(PromptField("Passphrase", echo = false)),
+                                ),
+                            )
+                        }?.firstOrNull()
+                    if (answer != "my-passphrase") return null
+                    return SessionInfo("SSH-2.0-fake", HostKeyInfo("ssh-ed25519", "SHA256:test", "md5"), "kex")
+                }
+
+                override fun resize(
+                    columns: Int,
+                    rows: Int,
+                    widthPx: Int,
+                    heightPx: Int,
+                ) = Unit
+
+                override fun sendData(data: ByteArray) = Unit
+
+                override fun connectAndRun(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandResult = throw UnsupportedOperationException()
+
+                override fun runCommandDetailed(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandOutput? = delegate.runCommandDetailed(command, timeoutMs)
+
+                override fun startExec(
+                    command: String,
+                    columns: Int,
+                    rows: Int,
+                ): SshExecChannel? = null
+
+                override fun close() = delegate.close()
+
+                override fun isActive(): Boolean = delegate.isActive()
+            }
+        }
+
+        try {
+            val h = host()
+            val r = repo()
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                // 无 onAuthPrompt 时加密私钥失败（复现 Issue #4 原行为）
+                val withoutPrompt = HerdrCoreManager.listTerminals(h, r)
+                assertTrue(withoutPrompt.isFailure)
+
+                // 透传 onAuthPrompt 后，输入正确口令可认证成功并返回列表
+                val withPrompt =
+                    HerdrCoreManager
+                        .listTerminals(
+                            host = h,
+                            repository = r,
+                            onAuthPrompt = { prompt ->
+                                promptedMethods += prompt.method
+                                listOf("my-passphrase")
+                            },
+                        ).getOrThrow()
+                assertEquals(listOf(SshAuthMethod.PASSPHRASE), promptedMethods)
+                assertEquals(1, withPrompt.size)
+                assertEquals("t10", withPrompt[0].address)
                 HerdrCoreManager.invalidateAllNow()
             }
         } finally {
