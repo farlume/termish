@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [1.8.45] - 2026-12-08
+
+### 修复
+
+- **修复手机端 Herdr App 新建/已有 pane 在桌面端 `Herdr.app` 看不到对应 Tab 的问题**：
+  - 新增 `HerdrAppDocument` 共享布局文档同步引擎，通过 `hc connect` JSON-RPC 读写 `herdr-core` 的 `herdr-app` 文档（`doc.get` / `doc.set` 带 CAS 版本冲突重试），完整保留桌面端扩展字段与分屏布局
+  - 手机端新建 Workspace / Tab 时同步写入 `herdr-app` 文档与 `herdr.space` / `herdr.tab` / `herdr.seen` 标签；关闭终端时同步从文档摘除对应 pane/空 Tab/空 Space
+  - 拉取列表时自动将历史未入档的手机端 `where` 标签终端（非子 agent）补录进对应桌面空间，桌面端实时出现 Tab；不支持 `doc.get` 的旧版 `hc` 自动回退 `hc ls --json`
+
 ## [1.8.44] - 2026-12-08
 
 ### 修复与优化
@@ -986,7 +995,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.44...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.45...HEAD
+[1.8.45]: https://github.com/farlume/termish/compare/v1.8.44...v1.8.45
 [1.8.44]: https://github.com/farlume/termish/compare/v1.8.43...v1.8.44
 [1.8.43]: https://github.com/farlume/termish/compare/v1.8.42...v1.8.43
 [1.8.42]: https://github.com/farlume/termish/compare/v1.8.41...v1.8.42

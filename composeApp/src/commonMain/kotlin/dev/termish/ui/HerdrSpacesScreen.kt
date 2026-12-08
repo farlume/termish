@@ -263,6 +263,13 @@ fun HerdrInlineStatusBar(
     }
 }
 
+private data class NewTerminalTarget(
+    val fixedSpaceName: String?,
+    val fixedSpaceId: String?,
+    val initialCwd: String,
+    val initialTab: String,
+)
+
 /**
  * 原生 Herdr App（herdr-core）Switch 面板：
  * 嵌入在终端画布区内（保留顶部 Tab 栏与底部快捷键栏），配色跟随当前 [TerminalTheme]。
@@ -296,7 +303,7 @@ fun HerdrSpacesScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSpace by remember(host.id) { mutableStateOf<String?>(null) }
     var pendingKill by remember { mutableStateOf<HerdrTerminalItem?>(null) }
-    var newDialogTarget by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
+    var newDialogTarget by remember { mutableStateOf<NewTerminalTarget?>(null) }
     var newCmd by remember { mutableStateOf("zsh") }
 
     fun applyTerminals(list: List<HerdrTerminalItem>) {
@@ -394,6 +401,7 @@ fun HerdrSpacesScreen(
                                 ?: activeItem?.spaceName?.takeIf { it in bySpace }
                                 ?: bySpace.keys.firstOrNull()
                         val activeSpaceItems = effectiveSpace?.let { bySpace[it] }.orEmpty()
+                        val effectiveSpaceId = activeSpaceItems.firstOrNull { it.spaceId.isNotBlank() }?.spaceId
                         val effectiveSpaceCwd = activeSpaceItems.firstOrNull()?.cwd.orEmpty()
 
                         Column(
@@ -428,7 +436,13 @@ fun HerdrSpacesScreen(
                                 mono = mono,
                                 onClick = {
                                     newCmd = "zsh"
-                                    newDialogTarget = Triple(null, "~", "1")
+                                    newDialogTarget =
+                                        NewTerminalTarget(
+                                            fixedSpaceName = null,
+                                            fixedSpaceId = null,
+                                            initialCwd = "~",
+                                            initialTab = "1",
+                                        )
                                 },
                             )
                             bySpace.forEach { (spaceName, items) ->
@@ -470,10 +484,11 @@ fun HerdrSpacesScreen(
                                     onClick = {
                                         newCmd = "zsh"
                                         newDialogTarget =
-                                            Triple(
-                                                effectiveSpace,
-                                                effectiveSpaceCwd.ifEmpty { "~" },
-                                                "tab ${activeSpaceItems.size + 1}",
+                                            NewTerminalTarget(
+                                                fixedSpaceName = effectiveSpace,
+                                                fixedSpaceId = effectiveSpaceId,
+                                                initialCwd = effectiveSpaceCwd.ifEmpty { "~" },
+                                                initialTab = "tab ${activeSpaceItems.size + 1}",
                                             )
                                     },
                                 )
@@ -560,7 +575,11 @@ fun HerdrSpacesScreen(
         )
     }
 
-    newDialogTarget?.let { (fixedSpace, initialCwd, initialTab) ->
+    newDialogTarget?.let { target ->
+        val fixedSpace = target.fixedSpaceName
+        val fixedSpaceId = target.fixedSpaceId
+        val initialCwd = target.initialCwd
+        val initialTab = target.initialTab
         var spaceInput by remember(fixedSpace, initialCwd) { mutableStateOf(fixedSpace.orEmpty()) }
         var tabInput by remember(initialTab) { mutableStateOf(initialTab) }
         var cwdInput by remember(initialCwd) { mutableStateOf(initialCwd) }
@@ -617,6 +636,7 @@ fun HerdrSpacesScreen(
                                     command = newCmd,
                                     spaceName = fixedSpace ?: spaceInput,
                                     tabName = tabInput,
+                                    targetSpaceId = fixedSpaceId,
                                     activeSession = activeSessionProvider(),
                                     onAuthPrompt = onAuthPrompt,
                                 ).onSuccess { updated ->

@@ -39,6 +39,8 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -1635,6 +1637,100 @@ class TerminalControllerTest {
                     HerdrSwitchResult.DETACH,
                     HerdrCoreManager.switchTerminal(host(), repo(), "tok_a", "t2s", activeSession = active).getOrThrow(),
                 )
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerSpawnAndKillSyncHerdrAppDocumentWithCasRetry() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        HerdrCoreManager.sessionFactory = { _, _ -> error("不应另起 auth-only 连接") }
+        var docVersion = 10L
+        var docJson =
+            """{"spaces":[{"id":"sp_1","name":"","folder":"/Users/liubing","tabs":[{"id":"tb_1","name":"","root":{"id":"tb_1","type":"row","children":[{"id":"p_1","type":"block","content":{"terminal":"t2v"}}]}}]}]}"""
+        var injectedConflictOnce = true
+        var setCalls = 0
+        val liveTerminals = mutableListOf("t2v")
+
+        val active =
+            FakeSsh(
+                commandHandler = { cmd ->
+                    when {
+                        cmd.contains("hc run ") -> {
+                            liveTerminals += "t2y"
+                            """{"address":"t2y","cwd":"/Users/liubing/life-workspace"}"""
+                        }
+                        cmd.contains("hc kill ") -> {
+                            liveTerminals.remove("t2y")
+                            ""
+                        }
+                        cmd.contains("\"method\":\"doc.set\"") -> {
+                            setCalls++
+                            if (injectedConflictOnce) {
+                                injectedConflictOnce = false
+                                docVersion++
+                                """{"id":1,"jsonrpc":"2.0","error":{"code":-32000,"data":{"kind":"conflict"},"message":"conflict"}}"""
+                            } else {
+                                // 提取 doc.set 中的 value 字段持久化到假服务端
+                                val line = cmd.lineSequence().first { it.contains("\"method\":\"doc.set\"") }
+                                val reqObj =
+                                    Json
+                                        .parseToJsonElement(line)
+                                        .let { it as JsonObject }
+                                val params = reqObj["params"] as JsonObject
+                                docJson = params["value"].toString()
+                                docVersion++
+                                """{"id":1,"jsonrpc":"2.0","result":{"version":$docVersion}}"""
+                            }
+                        }
+                        cmd.contains("\"method\":\"doc.get\"") -> {
+                            val termsJson =
+                                liveTerminals.joinToString(",") { addr ->
+                                    val tab = if (addr == "t2v") "1" else "tab 2"
+                                    """{"address":"$addr","argv":["zsh"],"cwd":"/Users/liubing/life-workspace","foreground":{"cwd":"/Users/liubing/life-workspace","name":"antigravity"},"labels":{"where":"life-workspace / $tab"},"parent":null,"state":"live","status":{"app":"antigravity","state":"done"}}"""
+                                }
+                            """{"id":1,"jsonrpc":"2.0","result":{"value":$docJson,"version":$docVersion}}""" +
+                                "\n" +
+                                """{"id":2,"jsonrpc":"2.0","result":{"terminals":[$termsJson]}}"""
+                        }
+                        else -> ""
+                    }
+                },
+            )
+
+        try {
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                val afterSpawn =
+                    HerdrCoreManager
+                        .spawnTerminal(
+                            host = host(),
+                            repository = repo(),
+                            cwd = "/Users/liubing/life-workspace",
+                            command = "zsh",
+                            spaceName = "life-workspace",
+                            tabName = "tab 2",
+                            targetSpaceId = "sp_1",
+                            activeSession = active,
+                        ).getOrThrow()
+
+                assertEquals(2, setCalls, "首次 doc.set 冲突后应自动重读 version 重试成功")
+                assertEquals(listOf("t2v", "t2y"), afterSpawn.map { it.address })
+                assertEquals("sp_1", afterSpawn[1].spaceId)
+                assertTrue(docJson.contains("\"terminal\":\"t2y\""), "新 Tab 必须写入 herdr-app 文档供桌面端展示")
+
+                val afterKill =
+                    HerdrCoreManager
+                        .killTerminal(
+                            host = host(),
+                            repository = repo(),
+                            address = "t2y",
+                            activeSession = active,
+                        ).getOrThrow()
+                assertEquals(listOf("t2v"), afterKill.map { it.address })
+                assertFalse(docJson.contains("\"terminal\":\"t2y\""), "关闭终端后应同步从 herdr-app 文档移除")
             }
         } finally {
             HerdrCoreManager.sessionFactory = origFactory

@@ -27,7 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/** herdr-core (`hc ls --json`) 单条终端信息。 */
+/** herdr-core (`hc ls --json` / `herdr-app` 文档) 单条终端信息。 */
 data class HerdrTerminalItem(
     val address: String,
     val agent: String,
@@ -35,6 +35,8 @@ data class HerdrTerminalItem(
     val state: String,
     val where: String,
     val status: String = "",
+    val spaceId: String = "",
+    val tabId: String = "",
 ) {
     val spaceName: String
         get() = where.substringBefore(" / ").trim().ifEmpty { cwd.substringAfterLast('/').ifEmpty { "~" } }
@@ -363,18 +365,120 @@ object HerdrCoreManager {
         }
     }
 
+    private fun hcRpcCommand(requestLines: List<String>): String {
+        val body = requestLines.joinToString("\n")
+        return "$PATH_PREFIX; command -v hc >/dev/null 2>&1 || { echo 'HC_MISSING'; exit 1; }; " +
+            "hc connect <<'__TERMISH_RPC_EOF__'\n$body\n__TERMISH_RPC_EOF__"
+    }
+
+    private suspend fun fetchDocAndRecords(
+        host: Host,
+        repository: HostRepository,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
+    ): Result<Triple<HerdrAppDocument.DocSnapshot?, List<HerdrAppDocument.RawTerminalRecord>?, String>> {
+        val cmd =
+            hcRpcCommand(
+                listOf(
+                    HerdrAppDocument.docGetRequest(id = 1),
+                    HerdrAppDocument.terminalListRequest(id = 2),
+                ),
+            )
+        return runRemote(
+            host = host,
+            repository = repository,
+            command = cmd,
+            timeoutMs = 15_000,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ).mapCatching { out ->
+            if (out.contains("HC_MISSING")) error("远端未安装 herdr-core (hc)")
+            val responses = HerdrAppDocument.parseRpcResponses(out)
+            val docSnap = HerdrAppDocument.parseDocSnapshot(responses[1])
+            val records = HerdrAppDocument.parseTerminalListResponse(responses[2])
+            Triple(docSnap, records, out)
+        }
+    }
+
+    private suspend fun commitDocumentWithCas(
+        host: Host,
+        repository: HostRepository,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
+        mutate: (
+            doc: HerdrAppDocument.DocSnapshot,
+            records: List<HerdrAppDocument.RawTerminalRecord>,
+        ) -> Pair<JsonObject, List<HerdrAppDocument.LabelPatch>>?,
+    ): Result<List<HerdrTerminalItem>> {
+        repeat(3) {
+            val fetched =
+                fetchDocAndRecords(host, repository, activeSession, onAuthPrompt).getOrElse {
+                    return Result.failure(it)
+                }
+            val (docSnap, records, rawOut) = fetched
+            if (docSnap == null || records == null) {
+                val fallback = parseHcListJson(rawOut).also { cache[host.id] = it }
+                return Result.success(fallback)
+            }
+            val mutation = mutate(docSnap, records)
+            if (mutation == null) {
+                val merged = HerdrAppDocument.mergeTerminals(docSnap.value, records).also { cache[host.id] = it }
+                return Result.success(merged)
+            }
+            val (updatedDoc, labelPatches) = mutation
+            val rpcLines =
+                buildList {
+                    add(HerdrAppDocument.docSetRequest(id = 1, version = docSnap.version, value = updatedDoc))
+                    labelPatches.forEachIndexed { idx, patch ->
+                        add(HerdrAppDocument.terminalLabelRequest(id = idx + 2, address = patch.address, labels = patch.labels))
+                    }
+                }
+            val writeRes =
+                runRemote(
+                    host = host,
+                    repository = repository,
+                    command = hcRpcCommand(rpcLines),
+                    timeoutMs = 15_000,
+                    activeSession = activeSession,
+                    onAuthPrompt = onAuthPrompt,
+                )
+            val writeOut = writeRes.getOrElse { return Result.failure(it) }
+            val writeResponses = HerdrAppDocument.parseRpcResponses(writeOut)
+            if (HerdrAppDocument.isConflictError(writeResponses[1])) {
+                return@repeat
+            }
+            val effectiveDoc =
+                if (writeResponses[1]?.get("result") != null) updatedDoc else docSnap.value
+            val merged = HerdrAppDocument.mergeTerminals(effectiveDoc, records).also { cache[host.id] = it }
+            return Result.success(merged)
+        }
+        // 重试耗尽仍冲突时返回最新读取结果，不阻塞 UI
+        return fetchDocAndRecords(host, repository, activeSession, onAuthPrompt).mapCatching { (docSnap, records, rawOut) ->
+            if (docSnap != null && records != null) {
+                HerdrAppDocument.mergeTerminals(docSnap.value, records)
+            } else {
+                parseHcListJson(rawOut)
+            }.also { cache[host.id] = it }
+        }
+    }
+
     suspend fun listTerminals(
         host: Host,
         repository: HostRepository,
         activeSession: SshSession? = null,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
-    ): Result<List<HerdrTerminalItem>> {
-        val cmd = "$PATH_PREFIX; command -v hc >/dev/null 2>&1 || { echo 'HC_MISSING'; exit 1; }; hc ls --json"
-        return runRemote(host, repository, cmd, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
-            if (out.contains("HC_MISSING")) error("远端未安装 herdr-core (hc)")
-            parseHcListJson(out).also { cache[host.id] = it }
+    ): Result<List<HerdrTerminalItem>> =
+        commitDocumentWithCas(
+            host = host,
+            repository = repository,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ) { docSnap, records ->
+            // 将历史未入档的手机端 where 标签终端自动补录进 herdr-app 文档，桌面端立刻同步出 Tab
+            HerdrAppDocument.reconcileUnplacedTerminals(docSnap.value, records)?.let {
+                it.updatedDoc to it.labelPatches
+            }
         }
-    }
 
     @Serializable
     private data class HcReadResponse(
@@ -410,29 +514,77 @@ object HerdrCoreManager {
         command: String,
         spaceName: String = "",
         tabName: String = "1",
+        targetSpaceId: String? = null,
         activeSession: SshSession? = null,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<List<HerdrTerminalItem>> {
         val trimmedCwd = cwd.trim()
         val safeCwd = trimmedCwd.replace("'", "'\\''")
         val safeCmd = command.trim().ifEmpty { "zsh" }.replace("'", "'\\''")
+        val explicitSpaceName = spaceName.trim()
         val resolvedSpace =
-            spaceName
-                .trim()
+            explicitSpaceName
                 .ifEmpty { trimmedCwd.trimEnd('/').substringAfterLast('/').ifEmpty { "~" } }
-                .replace("'", "'\\''")
-        val resolvedTab = tabName.trim().ifEmpty { "1" }.replace("'", "'\\''")
+        val resolvedTab = tabName.trim().ifEmpty { "1" }
+        val safeSpace = resolvedSpace.replace("'", "'\\''")
+        val safeTab = resolvedTab.replace("'", "'\\''")
+        val newSpaceId = targetSpaceId?.takeIf { it.isNotBlank() } ?: HerdrAppDocument.freshId("sp")
+        val tabId = HerdrAppDocument.freshId("tb")
+        val paneId = HerdrAppDocument.freshId("p")
         val cwdFlag =
             when {
                 trimmedCwd.isEmpty() || trimmedCwd == "~" -> ""
                 trimmedCwd.startsWith("~/") -> " --cwd \"\$HOME/${safeCwd.removePrefix("~/")}\""
                 else -> " --cwd '$safeCwd'"
             }
-        val labelFlag = " --label 'where=$resolvedSpace / $resolvedTab'"
-        val runPart = "hc run --bg --keep$cwdFlag$labelFlag '$safeCmd'"
-        val full = "$PATH_PREFIX; $runPart >/dev/null && hc ls --json"
-        return runRemote(host, repository, full, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
-            parseHcListJson(out).also { cache[host.id] = it }
+        val labelFlags =
+            " --label 'herdr.space=$newSpaceId'" +
+                " --label 'herdr.tab=$tabId'" +
+                " --label 'herdr.seen=0'" +
+                " --label 'where=$safeSpace / $safeTab'"
+        val runCmd = "$PATH_PREFIX; hc run --bg --keep --no-parent --json$cwdFlag$labelFlags '$safeCmd'"
+        val runOut =
+            runRemote(
+                host = host,
+                repository = repository,
+                command = runCmd,
+                timeoutMs = 15_000,
+                activeSession = activeSession,
+                onAuthPrompt = onAuthPrompt,
+            ).getOrElse { return Result.failure(it) }
+        val spawned =
+            HerdrAppDocument.parseRunResult(runOut)
+                ?: return listTerminals(host, repository, activeSession, onAuthPrompt)
+        val (newAddress, spawnedCwd) = spawned
+        val folderForDoc = spawnedCwd.ifBlank { trimmedCwd }
+        val docSpaceName = if (targetSpaceId.isNullOrBlank()) explicitSpaceName else resolvedSpace
+        return commitDocumentWithCas(
+            host = host,
+            repository = repository,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ) { docSnap, records ->
+            val byAddr = records.associateBy { it.address }
+            val (updatedDoc, resolvedSpaceId) =
+                HerdrAppDocument.addTabToDocument(
+                    doc = docSnap.value,
+                    targetSpaceId = targetSpaceId,
+                    spaceName = docSpaceName,
+                    folder = folderForDoc,
+                    newSpaceId = newSpaceId,
+                    tabId = tabId,
+                    tabName = resolvedTab,
+                    paneId = paneId,
+                    address = newAddress,
+                    recordsByAddress = byAddr,
+                )
+            val patches =
+                if (resolvedSpaceId != newSpaceId) {
+                    listOf(HerdrAppDocument.LabelPatch(newAddress, mapOf("herdr.space" to resolvedSpaceId)))
+                } else {
+                    emptyList()
+                }
+            updatedDoc to patches
         }
     }
 
@@ -443,10 +595,23 @@ object HerdrCoreManager {
         activeSession: SshSession? = null,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<List<HerdrTerminalItem>> {
-        val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
-        val full = "$PATH_PREFIX; hc kill '$safe' >/dev/null 2>&1; hc ls --json"
-        return runRemote(host, repository, full, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
-            parseHcListJson(out).also { cache[host.id] = it }
+        val safe = sanitizeAddress(address)
+        val killCmd = "$PATH_PREFIX; hc kill '$safe' >/dev/null 2>&1 || true"
+        runRemote(
+            host = host,
+            repository = repository,
+            command = killCmd,
+            timeoutMs = 15_000,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ).onFailure { return Result.failure(it) }
+        return commitDocumentWithCas(
+            host = host,
+            repository = repository,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ) { docSnap, _ ->
+            HerdrAppDocument.removeTerminalFromDocument(docSnap.value, safe)?.let { it to emptyList() }
         }
     }
 
