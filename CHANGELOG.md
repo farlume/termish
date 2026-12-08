@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [1.8.46] - 2026-12-08
+
+### 修复与优化
+
+- **修复 Herdr App 手机端与桌面端共用同一 pane 时的尺寸冲突花屏/重复刷屏问题**：
+  - `HerdrAppDocument` / `HerdrCoreManager` 解析并透传 `terminal.list` 返回的远端 `cols` / `rows`；前台复用当前 SSH 会话每 4 秒同步一次终端状态与尺寸（无额外握手），实时刷新 `working` / `done` 徽标与桌面端尺寸接管状态
+  - 检测到远端 PTY 尺寸与手机画布不一致时，顶部状态栏在 `switch` 旁展示琥珀色 `fit` 按钮（对齐桌面端 `Click to fit`），在 `switch` 面板再次点击当前 pane 也可直接触发 `fit`；App 从后台切回前台时若尺寸失配则自动 `fit` 重绘
+  - `hc-switch.sh` 收到 `Ctrl+\` 干净退出（`RC=0`）时立即重连，去除 1 秒等待与 `[attach exited: 0]` 噪点输出
+
 ## [1.8.45] - 2026-12-08
 
 ### 修复
@@ -995,7 +1004,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.45...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.46...HEAD
+[1.8.46]: https://github.com/farlume/termish/compare/v1.8.45...v1.8.46
 [1.8.45]: https://github.com/farlume/termish/compare/v1.8.44...v1.8.45
 [1.8.44]: https://github.com/farlume/termish/compare/v1.8.43...v1.8.44
 [1.8.43]: https://github.com/farlume/termish/compare/v1.8.42...v1.8.43

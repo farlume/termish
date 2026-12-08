@@ -1561,25 +1561,47 @@ class TerminalControllerTest {
             assertEquals("t2r", controller.herdrAppAddress)
             assertEquals(1, firstSsh.sent.size)
 
+            // 桌面端接管尺寸（106x34 != 100x30）：herdrAppSizeMismatch 置位，点 fit/reattach 发单字节 Ctrl+\ 并重置预期尺寸
+            controller.resize(100, 30, 1000, 600)
+            controller.syncHerdrAppTerminals(
+                listOf(
+                    HerdrTerminalItem(
+                        address = "t2r",
+                        agent = "antigravity",
+                        cwd = "/work",
+                        state = "live",
+                        where = "work / 1",
+                        status = "working",
+                        cols = 106,
+                        rows = 34,
+                    ),
+                ),
+            )
+            assertTrue(controller.herdrAppSizeMismatch, "远端 106x34 与本地 100x30 不一致时应标记 sizeMismatch")
+            controller.reattachHerdrApp()
+            assertFalse(controller.herdrAppSizeMismatch, "reattach 后应乐观复位为本地尺寸")
+            assertEquals(2, firstSsh.sent.size)
+            assertContentEquals(byteArrayOf(0x1C), firstSsh.sent[1])
+
             // 切到新 pane（DETACH）：只发单字节 0x1c（Ctrl+\），不灌任何 shell 文本
             controller.applyHerdrSwitchResult("t2s", HerdrSwitchResult.DETACH)
             assertEquals("t2s", controller.herdrAppAddress)
-            assertEquals(2, firstSsh.sent.size)
-            assertContentEquals(byteArrayOf(0x1C), firstSsh.sent[1])
+            assertEquals(3, firstSsh.sent.size)
+            assertContentEquals(byteArrayOf(0x1C), firstSsh.sent[2])
 
             // 循环正在等待时切换（QUEUED）：不发多余字节
             controller.applyHerdrSwitchResult("t2t", HerdrSwitchResult.QUEUED)
             assertEquals("t2t", controller.herdrAppAddress)
-            assertEquals(2, firstSsh.sent.size)
+            assertEquals(3, firstSsh.sent.size)
 
             // 刚建连保护窗口内收到 RESTART 不重复启动；超过窗口后允许原地重启循环
             controller.applyHerdrSwitchResult("t2v", HerdrSwitchResult.RESTART)
             assertEquals("t2v", controller.herdrAppAddress)
-            assertEquals(2, firstSsh.sent.size)
+            assertEquals(3, firstSsh.sent.size)
             controller.herdrAppLaunchedAtMs -= TerminalController.HERDR_APP_RESTART_GRACE_MS + 100L
             controller.applyHerdrSwitchResult("t2v", HerdrSwitchResult.RESTART)
-            assertEquals(3, firstSsh.sent.size)
-            assertEquals(" sh ~/.cache/termish/hc-switch.sh ${controller.herdrAppControlToken} t2v\n", firstSsh.sent[2].decodeToString())
+            assertEquals(4, firstSsh.sent.size)
+            assertEquals(" sh ~/.cache/termish/hc-switch.sh ${controller.herdrAppControlToken} t2v\n", firstSsh.sent[3].decodeToString())
 
             // 断开重连：复用同一个 controller，旋转控制令牌并直接附着到最近选中的 pane
             val tokenBeforeReconnect = controller.herdrAppControlToken

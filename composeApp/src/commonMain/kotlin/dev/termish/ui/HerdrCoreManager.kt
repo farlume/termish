@@ -37,6 +37,8 @@ data class HerdrTerminalItem(
     val status: String = "",
     val spaceId: String = "",
     val tabId: String = "",
+    val cols: Int = 0,
+    val rows: Int = 0,
 ) {
     val spaceName: String
         get() = where.substringBefore(" / ").trim().ifEmpty { cwd.substringAfterLast('/').ifEmpty { "~" } }
@@ -262,7 +264,7 @@ object HerdrCoreManager {
             "  RC=\$?\n" +
             "  rm -f \"\$ACTIVE\"\n" +
             "  NEXT=\$(cat \"\$TARGET\" 2>/dev/null)\n" +
-            "  if [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ]; then\n" +
+            "  if [ \"\$RC\" -eq 0 ] || ( [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ] ); then\n" +
             "    continue\n" +
             "  fi\n" +
             "  echo \"[attach exited: \$RC] reattaching in 1s...\"\n" +

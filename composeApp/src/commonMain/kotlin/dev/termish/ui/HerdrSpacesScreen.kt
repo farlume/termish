@@ -147,6 +147,8 @@ fun HerdrInlineStatusBar(
     summary: HerdrAgentSummary,
     theme: TerminalTheme,
     isSwitchOpen: Boolean = false,
+    sizeMismatch: Boolean = false,
+    onFit: () -> Unit = {},
     onSwitch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -233,6 +235,31 @@ fun HerdrInlineStatusBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+            }
+            if (!isSwitchOpen && sizeMismatch) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(Sizes.BorderThin)
+                        .background(palette.divider),
+                )
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .background(StatusColors.Warning.copy(alpha = 0.14f))
+                        .clickable(onClick = onFit)
+                        .padding(horizontal = Spacing.Md, vertical = Spacing.Sm),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "fit",
+                        color = StatusColors.Warning,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = mono,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
                 }
             }
             Box(

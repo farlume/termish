@@ -39,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -837,6 +838,10 @@ fun AppRoot(repository: HostRepository) {
             // （实现与 NetworkChangeKind 注释一致：mosh 仅客户端异常退出时才走自动重连）
             sessionManager.sessions.forEach { it.onNetworkChanged(kind) }
         }
+    // 前后台回切追踪：供 Herdr App 后台降频轮询与回前台自动 fit 尺寸使用
+    var appInForeground by remember { mutableStateOf(true) }
+    var appForegroundTick by remember { mutableIntStateOf(0) }
+
     DisposableEffect(Unit) {
         // 通知中心：注入设置读取器；前后台状态供后台事件通知过滤；
         // 「重新连接」动作 → 找到该主机会话重连（无活跃会话则打开主机页）
@@ -860,7 +865,9 @@ fun AppRoot(repository: HostRepository) {
             observeAppLifecycle { foreground ->
                 TermLog.d("life") { "foreground=$foreground" }
                 NotificationCenter.foreground = foreground
+                appInForeground = foreground
                 if (foreground) {
+                    appForegroundTick++
                     notificationPermissionController.refresh { notificationPermissionState = it }
                     backgroundProtection = backgroundProtectionState()
                     // 先读取恢复策略再重建服务登记：Android 的 VERIFY 依据是“后台期间
@@ -1318,22 +1325,39 @@ fun AppRoot(repository: HostRepository) {
                                         ?.controller
                                         ?.takeIf { it.launchMode == TerminalLaunchMode.HERDR_APP }
                                 val activeHerdrHost = herdrAppHost?.takeIf { it.id == currentHost.id } ?: currentHost
-                                // Herdr App 首次连接就绪后静默拉取一次终端列表，立即在顶栏填充 workspace / tab 与活跃 agent 汇总
-                                LaunchedEffect(herdrAppTerminal?.sessionId, herdrAppTerminal?.status) {
+                                // Herdr App 连接就绪、回前台及前台停留期间定期同步列表：
+                                // 1) 顶栏实时更新 workspace/tab 与活跃 agent 汇总；
+                                // 2) 监测到桌面端接管了窗口尺寸时亮出 fit 按钮，回前台时自动重新适配手机宽度避免折行重复。
+                                LaunchedEffect(
+                                    herdrAppTerminal?.sessionId,
+                                    herdrAppTerminal?.status,
+                                    appForegroundTick,
+                                    appInForeground,
+                                ) {
                                     val ctrl = herdrAppTerminal ?: return@LaunchedEffect
                                     val cached = HerdrCoreManager.cachedTerminals(activeHerdrHost.id)
                                     if (cached.isNotEmpty()) {
                                         ctrl.syncHerdrAppTerminals(cached)
                                     }
-                                    if (ctrl.status == ConnStatus.CONNECTED) {
-                                        HerdrCoreManager
-                                            .listTerminals(
-                                                host = activeHerdrHost,
-                                                repository = repository,
-                                                activeSession = ctrl.session?.takeIf { it.isActive() },
-                                            ).onSuccess { list ->
-                                                ctrl.syncHerdrAppTerminals(list)
-                                            }
+                                    if (ctrl.status != ConnStatus.CONNECTED || !appInForeground) return@LaunchedEffect
+                                    var autoFitPending = appForegroundTick > 0
+                                    while (ctrl.status == ConnStatus.CONNECTED && appInForeground) {
+                                        val activeSsh = ctrl.session?.takeIf { it.isActive() }
+                                        if (activeSsh != null) {
+                                            HerdrCoreManager
+                                                .listTerminals(
+                                                    host = activeHerdrHost,
+                                                    repository = repository,
+                                                    activeSession = activeSsh,
+                                                ).onSuccess { list ->
+                                                    ctrl.syncHerdrAppTerminals(list)
+                                                    if (autoFitPending && ctrl.herdrAppSizeMismatch) {
+                                                        ctrl.reattachHerdrApp()
+                                                    }
+                                                }
+                                        }
+                                        autoFitPending = false
+                                        delay(4_000)
                                     }
                                 }
                                 TerminalScreen(
@@ -1535,6 +1559,8 @@ fun AppRoot(repository: HostRepository) {
                                                     summary = herdrAppTerminal.herdrAppSummary,
                                                     theme = terminalTheme,
                                                     isSwitchOpen = herdrSwitchOpen,
+                                                    sizeMismatch = herdrAppTerminal.herdrAppSizeMismatch,
+                                                    onFit = { herdrAppTerminal.reattachHerdrApp() },
                                                     onSwitch = {
                                                         herdrAppHost = activeHerdrHost
                                                         herdrSwitchOpen = !herdrSwitchOpen
@@ -1594,10 +1620,12 @@ fun AppRoot(repository: HostRepository) {
                                                             return@HerdrSpacesScreen
                                                         }
                                                         // 留在原 tab 原地切换 pane，不新建会话也不新建 tab
+                                                        val needsFit = herdrAppTerminal.herdrAppSizeMismatch
                                                         herdrAppTerminal.updateHerdrAppSelection(item)
                                                         when (herdrAppTerminal.status) {
                                                             ConnStatus.CONNECTED -> {
                                                                 if (herdrAppTerminal.herdrAppAddress == item.address) {
+                                                                    if (needsFit) herdrAppTerminal.reattachHerdrApp()
                                                                     return@HerdrSpacesScreen
                                                                 }
                                                                 scope.launch {
@@ -1610,10 +1638,17 @@ fun AppRoot(repository: HostRepository) {
                                                                             activeSession = activeHerdrSessionProvider(),
                                                                             onAuthPrompt = herdrAuthPrompt,
                                                                         ).onSuccess { result ->
-                                                                            herdrAppTerminal.applyHerdrSwitchResult(
-                                                                                address = item.address,
-                                                                                result = result,
-                                                                            )
+                                                                            if (result == HerdrSwitchResult.SAME && needsFit) {
+                                                                                herdrAppTerminal.applyHerdrSwitchResult(
+                                                                                    address = item.address,
+                                                                                    result = HerdrSwitchResult.DETACH,
+                                                                                )
+                                                                            } else {
+                                                                                herdrAppTerminal.applyHerdrSwitchResult(
+                                                                                    address = item.address,
+                                                                                    result = result,
+                                                                                )
+                                                                            }
                                                                         }.onFailure { err ->
                                                                             snackbarHostState.showSnackbar(
                                                                                 err.message ?: "Switch failed",

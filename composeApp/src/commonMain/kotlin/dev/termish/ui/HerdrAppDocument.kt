@@ -48,6 +48,8 @@ internal object HerdrAppDocument {
         val where: String,
         val parent: String?,
         val labels: Map<String, String>,
+        val cols: Int = 0,
+        val rows: Int = 0,
     ) {
         val folderName: String
             get() =
@@ -231,6 +233,8 @@ internal object HerdrAppDocument {
                     .orEmpty()
             val where = labels["where"].orEmpty()
             val parent = (obj["parent"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            val cols = (obj["cols"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
+            val rows = (obj["rows"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0
             RawTerminalRecord(
                 address = address,
                 agent = agent,
@@ -241,6 +245,8 @@ internal object HerdrAppDocument {
                 where = where,
                 parent = parent,
                 labels = labels,
+                cols = cols,
+                rows = rows,
             )
         }
     }
@@ -375,6 +381,8 @@ internal object HerdrAppDocument {
                     status = rec.status,
                     spaceId = p.spaceId,
                     tabId = p.tabId,
+                    cols = rec.cols,
+                    rows = rec.rows,
                 )
         }
         // 未登记在文档中的活跃终端仍保留展示（避免遗漏 CLI 或旧版手机端启动的终端）
@@ -388,6 +396,8 @@ internal object HerdrAppDocument {
                     state = rec.state,
                     where = rec.where,
                     status = rec.status,
+                    cols = rec.cols,
+                    rows = rec.rows,
                 )
         }
         return items

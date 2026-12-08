@@ -132,6 +132,21 @@ class TerminalController(
     var herdrAppSummary by mutableStateOf(HerdrAgentSummary())
         internal set
 
+    /** 远端当前 pane 在 herdr-core 中的实际尺寸（桌面端接管尺寸时会与手机端不一致）。 */
+    var herdrAppRemoteCols by mutableStateOf(0)
+        internal set
+    var herdrAppRemoteRows by mutableStateOf(0)
+        internal set
+
+    /** 当前 pane 的远端尺寸与手机本地画布不一致（如桌面端 Herdr.app 接管了尺寸，需 fit 重新适配手机宽度）。 */
+    val herdrAppSizeMismatch: Boolean
+        get() =
+            launchHerdrApp &&
+                status == ConnStatus.CONNECTED &&
+                herdrAppRemoteCols > 0 &&
+                herdrAppRemoteRows > 0 &&
+                (herdrAppRemoteCols != buffer.cols || herdrAppRemoteRows != buffer.rows)
+
     /** Herdr App 原地切 pane 远端控制文件令牌（仅字母数字下划线，每次建连刷新避免旧僵死进程干扰）。 */
     internal var herdrAppControlToken: String = newHerdrAppControlToken()
         private set
@@ -154,6 +169,8 @@ class TerminalController(
         herdrAppSpace = item.spaceName
         herdrAppTab = item.tabName
         herdrAppStatus = item.effectiveStatus
+        herdrAppRemoteCols = buffer.cols
+        herdrAppRemoteRows = buffer.rows
     }
 
     /** 收到最新 `hc ls --json` 列表时同步顶栏汇总与当前 pane 状态。 */
@@ -166,6 +183,10 @@ class TerminalController(
             herdrAppSpace = matched.spaceName
             herdrAppTab = matched.tabName
             herdrAppStatus = matched.effectiveStatus
+            if (matched.cols > 0 && matched.rows > 0) {
+                herdrAppRemoteCols = matched.cols
+                herdrAppRemoteRows = matched.rows
+            }
         }
     }
 
@@ -174,9 +195,11 @@ class TerminalController(
         herdrAppAddress = address
     }
 
-    /** 原地重新附着当前 pane（已连接发 Ctrl+\ 触发控制循环重连；已断开则重连会话）。 */
+    /** 原地重新附着当前 pane 并夺回手机端窗口尺寸（已连接发 Ctrl+\ 立即重附；已断开则重连会话）。 */
     fun reattachHerdrApp() {
         if (status == ConnStatus.CONNECTED) {
+            herdrAppRemoteCols = buffer.cols
+            herdrAppRemoteRows = buffer.rows
             sendBytes(byteArrayOf(0x1C))
         } else if (status == ConnStatus.CLOSED || status == ConnStatus.ERROR) {
             reconnect()
