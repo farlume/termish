@@ -91,6 +91,13 @@ object Sizes {
 
     /** 无实体 Header 时，为顶部悬浮导航按钮预留的内容净空。 */
     val AgentChromeClearance = 56.dp
+
+    /** SFTP 音频播放器图标圆盘与主控制按钮尺寸。 */
+    val AudioArtwork = 96.dp
+    val AudioArtworkIcon = 44.dp
+    val AudioPlayButton = 56.dp
+    val AudioControlIcon = 28.dp
+    val AudioPlayerMaxWidth = 420.dp
 }
 
 /** 远程画面悬浮键盘 / 虚拟鼠标尺寸。 */

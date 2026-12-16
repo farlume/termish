@@ -571,7 +571,7 @@ fun SftpContent(
         }
     }
 
-    /** 预览入口：图片、视频和文本分别加载；结果挂在会话级 uiState。 */
+    /** 预览入口：图片、视频、音频和文本分别加载；结果挂在会话级 uiState。 */
     fun startPreview(entry: SftpEntry) {
         val sc = session ?: return
         previewEntry = entry
@@ -582,7 +582,8 @@ fun SftpContent(
         previewError = null
         previewTruncated = false
         previewLoading = true
-        if (fileKindOf(entry.name) == SftpFileKind.VIDEO) {
+        val kind = fileKindOf(entry.name)
+        if (kind == SftpFileKind.VIDEO || kind == SftpFileKind.AUDIO) {
             previewLoading = false // 原生播放器管理缓冲与按需读取
         } else if (isImageName(entry.name)) {
             scope.launch {
@@ -1381,7 +1382,9 @@ fun SftpContent(
         // 文件预览覆盖层：全屏模态盖住列表；标题栏（名称+大小+复制+关闭）+ 等宽文本滚动区。
         // 预览状态挂在会话级 uiState：切 tab 离开再回来，预览面板原样保留。
         previewEntry?.let { entry ->
-            val isVideo = fileKindOf(entry.name) == SftpFileKind.VIDEO
+            val previewKind = fileKindOf(entry.name)
+            val isVideo = previewKind == SftpFileKind.VIDEO
+            val isAudio = previewKind == SftpFileKind.AUDIO
             val lines = remember(previewText) { previewText.orEmpty().lines() }
             val err = previewError // delegated property 不能 smart cast，取局部值
             // 图片预览：true=适配屏幕；false=原始像素（可滚动）
@@ -1396,9 +1399,9 @@ fun SftpContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            rememberVectorPainter(Icons.AutoMirrored.Filled.InsertDriveFile),
+                            rememberVectorPainter(fileKindIcon(previewKind)),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = fileKindColor(previewKind),
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.size(8.dp))
@@ -1584,6 +1587,23 @@ fun SftpContent(
                                 )
                             }
                         isVideo ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        isAudio && session != null ->
+                            key(state, session, state.previewRemotePath) {
+                                SftpAudioPlayer(
+                                    session = session,
+                                    remotePath = state.previewRemotePath ?: joinPath(path, entry.name),
+                                    fileName = entry.name,
+                                    fileSizeBytes = entry.size,
+                                    initialPositionMillis = state.previewVideoPositionMillis,
+                                    onPositionChanged = { if (previewEntry === entry) state.previewVideoPositionMillis = it },
+                                    onError = { if (previewEntry === entry) previewError = s.sftpAudioFailed },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        isAudio ->
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
@@ -2127,7 +2147,8 @@ internal fun fileKindOf(name: String): SftpFileKind =
     when (extensionOf(name)) {
         in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "ico", "avif") -> SftpFileKind.IMAGE
         in setOf("mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "ts", "m2ts") -> SftpFileKind.VIDEO
-        in setOf("mp3", "wav", "flac", "aac", "ogg", "m4a", "opus", "mid", "wma") -> SftpFileKind.AUDIO
+        in setOf("mp3", "wav", "flac", "aac", "ogg", "m4a", "m4b", "opus", "mid", "wma", "aif", "aiff", "caf", "amr", "weba") ->
+            SftpFileKind.AUDIO
         in
         setOf(
             "zip",

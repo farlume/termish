@@ -314,6 +314,7 @@ fun HerdrSpacesScreen(
     activeAddress: String? = null,
     onReattach: () -> Unit = {},
     onTerminalsUpdated: (List<HerdrTerminalItem>) -> Unit = {},
+    onActiveTerminalClosed: (HerdrTerminalItem?) -> Unit = {},
     activeSessionProvider: () -> SshSession? = { null },
     awaitingAuth: Boolean = false,
     onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
@@ -331,7 +332,7 @@ fun HerdrSpacesScreen(
     var selectedSpace by remember(host.id) { mutableStateOf<String?>(null) }
     var pendingKill by remember { mutableStateOf<HerdrTerminalItem?>(null) }
     var newDialogTarget by remember { mutableStateOf<NewTerminalTarget?>(null) }
-    var newCmd by remember { mutableStateOf("zsh") }
+    var newCmd by remember { mutableStateOf("") }
 
     fun applyTerminals(list: List<HerdrTerminalItem>) {
         terminals = list
@@ -462,7 +463,7 @@ fun HerdrSpacesScreen(
                                 palette = palette,
                                 mono = mono,
                                 onClick = {
-                                    newCmd = "zsh"
+                                    newCmd = ""
                                     newDialogTarget =
                                         NewTerminalTarget(
                                             fixedSpaceName = null,
@@ -509,7 +510,7 @@ fun HerdrSpacesScreen(
                                     palette = palette,
                                     mono = mono,
                                     onClick = {
-                                        newCmd = "zsh"
+                                        newCmd = ""
                                         newDialogTarget =
                                             NewTerminalTarget(
                                                 fixedSpaceName = effectiveSpace,
@@ -586,8 +587,15 @@ fun HerdrSpacesScreen(
                                     address = target.address,
                                     activeSession = activeSessionProvider(),
                                     onAuthPrompt = onAuthPrompt,
-                                ).onSuccess { applyTerminals(it) }
-                                .onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
+                                ).onSuccess { updated ->
+                                    applyTerminals(updated)
+                                    if (target.address == activeAddress) {
+                                        val next =
+                                            updated.firstOrNull { it.spaceName == target.spaceName }
+                                                ?: updated.firstOrNull()
+                                        onActiveTerminalClosed(next)
+                                    }
+                                }.onFailure { snackbar.showSnackbar(it.message ?: "Kill failed") }
                         }
                     },
                 ) {
@@ -644,7 +652,8 @@ fun HerdrSpacesScreen(
                     OutlinedTextField(
                         value = newCmd,
                         onValueChange = { newCmd = it },
-                        label = { Text("启动命令（zsh / pi / codex / claude）") },
+                        label = { Text("启动命令（留空默认系统 Shell）") },
+                        placeholder = { Text("bash / zsh / pi / codex / claude") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -666,20 +675,26 @@ fun HerdrSpacesScreen(
                                     targetSpaceId = fixedSpaceId,
                                     activeSession = activeSessionProvider(),
                                     onAuthPrompt = onAuthPrompt,
-                                ).onSuccess { updated ->
-                                    applyTerminals(updated)
-                                    val targetSpace =
-                                        (fixedSpace ?: spaceInput)
-                                            .trim()
-                                            .ifEmpty {
-                                                cwdInput
-                                                    .trim()
-                                                    .trimEnd('/')
-                                                    .substringAfterLast('/')
-                                                    .ifEmpty { "~" }
-                                            }
-                                    if (updated.any { it.spaceName == targetSpace }) {
-                                        selectedSpace = targetSpace
+                                ).onSuccess { spawned ->
+                                    applyTerminals(spawned.terminals)
+                                    val created = spawned.createdItem
+                                    if (created != null) {
+                                        selectedSpace = created.spaceName
+                                        onAttach(created, false)
+                                    } else {
+                                        val targetSpace =
+                                            (fixedSpace ?: spaceInput)
+                                                .trim()
+                                                .ifEmpty {
+                                                    cwdInput
+                                                        .trim()
+                                                        .trimEnd('/')
+                                                        .substringAfterLast('/')
+                                                        .ifEmpty { "~" }
+                                                }
+                                        if (spawned.terminals.any { it.spaceName == targetSpace }) {
+                                            selectedSpace = targetSpace
+                                        }
                                     }
                                 }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
                         }

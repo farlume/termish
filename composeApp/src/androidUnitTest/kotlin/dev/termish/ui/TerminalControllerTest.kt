@@ -1731,7 +1731,7 @@ class TerminalControllerTest {
                             host = host(),
                             repository = repo(),
                             cwd = "/Users/liubing/life-workspace",
-                            command = "zsh",
+                            command = "",
                             spaceName = "life-workspace",
                             tabName = "tab 2",
                             targetSpaceId = "sp_1",
@@ -1739,8 +1739,10 @@ class TerminalControllerTest {
                         ).getOrThrow()
 
                 assertEquals(2, setCalls, "首次 doc.set 冲突后应自动重读 version 重试成功")
-                assertEquals(listOf("t2v", "t2y"), afterSpawn.map { it.address })
-                assertEquals("sp_1", afterSpawn[1].spaceId)
+                assertEquals("t2y", afterSpawn.createdAddress)
+                assertEquals("t2y", afterSpawn.createdItem?.address)
+                assertEquals(listOf("t2v", "t2y"), afterSpawn.terminals.map { it.address })
+                assertEquals("sp_1", afterSpawn.terminals[1].spaceId)
                 assertTrue(docJson.contains("\"terminal\":\"t2y\""), "新 Tab 必须写入 herdr-app 文档供桌面端展示")
 
                 val afterKill =
@@ -1756,6 +1758,92 @@ class TerminalControllerTest {
             }
         } finally {
             HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerSpawnSurfacesStderrErrorInsteadOfSilentSuccess() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        HerdrCoreManager.sessionFactory = { _, _ -> error("不应另起 auth-only 连接") }
+        val active =
+            object : SshSession by FakeSsh() {
+                override fun runCommandDetailed(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandOutput =
+                    CommandOutput(
+                        stdout = "",
+                        stderr = """{"error":{"hint":"check the program name and cwd","kind":"spawn_failed","message":"cannot start \"zsh\": No such file or directory"}}""",
+                        exitCode = 1,
+                    )
+            }
+        try {
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                val res =
+                    HerdrCoreManager.spawnTerminal(
+                        host = host(),
+                        repository = repo(),
+                        cwd = "/home/icelew/llm_deploy",
+                        command = "zsh",
+                        spaceName = "llm-studio",
+                        tabName = "tab 2",
+                        activeSession = active,
+                    )
+                assertTrue(res.isFailure, "hc run 失败时必须返回失败，禁止静默吞错")
+                val msg = res.exceptionOrNull()?.message.orEmpty()
+                assertTrue(msg.contains("cannot start \"zsh\""), "错误文案应包含远端 stderr 真实原因: $msg")
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrSyncTerminalsClearsDeadSelectionWhenLastPaneExits() {
+        val fake = FakeSsh()
+        val (ctrl, _, _) = controller(fake)
+        try {
+            val onlyPane =
+                HerdrTerminalItem(
+                    address = "t4b",
+                    agent = "zsh",
+                    cwd = "/Users/liubing/life-workspace",
+                    state = "live",
+                    where = "life-workspace / tab 2",
+                    cols = 120,
+                    rows = 40,
+                )
+            ctrl.setPendingHerdrAppAddress("t4b")
+            ctrl.syncHerdrAppTerminals(listOf(onlyPane))
+            assertEquals("t4b", ctrl.herdrAppAddress)
+            assertEquals("life-workspace", ctrl.herdrAppSpace)
+            assertEquals("tab 2", ctrl.herdrAppTab)
+
+            // 最后一个 pane 退出后，列表变空：应清空顶栏状态与残留 address
+            ctrl.syncHerdrAppTerminals(emptyList())
+            assertNull(ctrl.herdrAppAddress)
+            assertEquals("", ctrl.herdrAppSpace)
+            assertEquals("", ctrl.herdrAppTab)
+            assertEquals("", ctrl.herdrAppStatus)
+            assertFalse(ctrl.herdrAppSizeMismatch)
+
+            // 当前 pane 退出但仍有其他 pane 时，应清除失效 address 避免切 pane 短路
+            val otherPane =
+                HerdrTerminalItem(
+                    address = "t4h",
+                    agent = "antigravity",
+                    cwd = "/Users/liubing",
+                    state = "live",
+                    where = "termish-workspace / 1",
+                )
+            ctrl.setPendingHerdrAppAddress("t4b")
+            ctrl.syncHerdrAppTerminals(listOf(otherPane))
+            assertNull(ctrl.herdrAppAddress)
+            assertEquals("termish-workspace", ctrl.herdrAppSpace)
+            assertEquals("1", ctrl.herdrAppTab)
+        } finally {
+            ctrl.destroy()
         }
     }
 }

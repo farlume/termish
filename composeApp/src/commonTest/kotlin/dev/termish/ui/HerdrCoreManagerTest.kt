@@ -52,6 +52,49 @@ class HerdrCoreManagerTest {
         assertTrue(install.contains("hc-switch.sh"))
         assertTrue(install.contains("trap ':' QUIT"))
         assertTrue(install.contains("hc attach --history 1000 \"\$ADDR\""))
+        assertTrue(install.contains("\"\$RC\" -eq 3") && install.contains("\"\$RC\" -eq 11"))
+        assertTrue(install.contains("rm -f \"\$TARGET\""))
+    }
+
+    @Test
+    fun buildSpawnRunCommandUsesHostDefaultShellWhenCommandBlankAndTokenizesArgs() {
+        val defaultShellCmd =
+            HerdrCoreManager.buildSpawnRunCommand(
+                cwd = "/home/icelew/llm_deploy",
+                command = "   ",
+                newSpaceId = "sp1",
+                tabId = "tb1",
+                resolvedSpace = "llm-studio",
+                resolvedTab = "tab 2",
+            )
+        assertTrue(defaultShellCmd.contains("hc run --bg --keep --no-parent --json"))
+        assertTrue(defaultShellCmd.contains("--cwd '/home/icelew/llm_deploy'"))
+        assertFalse(defaultShellCmd.contains("'zsh'"), "留空命令不得硬编码 zsh，应交由远端默认 Shell（如 NAS 的 bash）")
+        assertFalse(defaultShellCmd.contains(" -- "), "留空命令不应附加 argv")
+
+        val customCmd =
+            HerdrCoreManager.buildSpawnRunCommand(
+                cwd = "~/work dir",
+                command = "claude --resume 'my task'",
+                newSpaceId = "sp1",
+                tabId = "tb2",
+                resolvedSpace = "work",
+                resolvedTab = "2",
+            )
+        assertTrue(customCmd.contains("--cwd \"\$HOME\"/'work dir'"))
+        assertTrue(customCmd.endsWith(" -- 'claude' '--resume' 'my task'"))
+    }
+
+    @Test
+    fun parseErrorMessageExtractsHcJsonErrorAndPlainStderr() {
+        val jsonErr =
+            """{"error":{"hint":"check the program name and cwd","kind":"spawn_failed","message":"cannot start \"zsh\": No such file or directory"}}"""
+        assertEquals(
+            "cannot start \"zsh\": No such file or directory (check the program name and cwd)",
+            HerdrAppDocument.parseErrorMessage(jsonErr),
+        )
+        assertEquals("permission denied", HerdrAppDocument.parseErrorMessage("\n  permission denied\nmore details"))
+        assertEquals(null, HerdrAppDocument.parseErrorMessage("   \n  "))
     }
 
     @Test

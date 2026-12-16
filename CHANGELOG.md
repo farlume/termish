@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [1.8.47] - 2026-12-16
+
+### 新增
+
+- **SFTP 文件管理支持在线播放音频（Android + iOS 双端）**：
+  - 点击音频文件（`mp3 / wav / flac / aac / ogg / m4a / m4b / opus / aif / aiff / caf / amr / weba` 等）直接进入原生流式音频播放器，按字节范围按需读取远端文件、不下载完整临时文件
+  - 双端共享 Material 3 音频控制界面：支持拖动进度条、实时/总时长显示、播放/暂停/播完重播、快进/快退 10 秒、倍速切换（`0.75x / 1x / 1.25x / 1.5x / 2x`）、切 Tab 保留进度、退后台暂停与关闭释放句柄
+  - Android 复用 `ExoPlayer` + `SftpVideoDataSource`（支持音频焦点与拔耳机暂停）；iOS 复用 `AVPlayer` + `SftpVideoLoader`（补全音频 UTI 映射并启用 `AVAudioSessionCategoryPlayback` 确保静音键下可正常播放）
+
+### 修复与优化
+
+- **修复 Herdr App 最后一个 pane 关闭/退出后死循环重连退不出的问题**：
+  - `hc-switch.sh` 检测到终端已结束或不存在（`RC=11` / `RC=3` 或 `hc ls --json` 已无该地址）时立即清理 `$TARGET`，自动切换到其他存活 pane 或干净进入等待提示，不再反复输出 `[attach exited: 11] reattaching in 1s...`；TTY 断开时自动退出避免远端残留空转进程
+  - 客户端在 `×` 关闭当前 pane 或后台轮询发现当前 pane 已退出时自动切往剩余 pane 或清空顶栏残留选中态
+- **修复 Herdr App 在无 `zsh` 的 Linux/NAS 主机上无法创建 pane 且静默失败的问题**：
+  - 新建 Workspace / Tab 启动命令默认改为留空，不传 argv 由远端 `herdr-core` 自动启动宿主默认登录 Shell（Linux/NAS 用 `bash`，macOS 用 `zsh`），并支持带参数的自定义命令分词透传
+  - `HerdrCoreManager.spawnTerminal` 改为读取 `stdout + stderr + exitCode`，远端 `hc run` 失败时直接解析错误 JSON 在底部提示真实原因
+- **优化 Herdr App 创建 pane 后自动跳转附着**：创建新 Workspace / Tab 成功后自动关闭 `switch` 面板并切入新建的 pane，无需二次点选
+
 ## [1.8.46] - 2026-12-08
 
 ### 修复与优化
@@ -1004,7 +1023,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.46...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.47...HEAD
+[1.8.47]: https://github.com/farlume/termish/compare/v1.8.46...v1.8.47
 [1.8.46]: https://github.com/farlume/termish/compare/v1.8.45...v1.8.46
 [1.8.45]: https://github.com/farlume/termish/compare/v1.8.44...v1.8.45
 [1.8.44]: https://github.com/farlume/termish/compare/v1.8.43...v1.8.44

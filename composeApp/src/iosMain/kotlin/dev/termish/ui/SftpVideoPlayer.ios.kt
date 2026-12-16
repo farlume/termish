@@ -53,7 +53,7 @@ import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
 
 /** AVFoundation 请求的 Range 直接映射到 SFTP offset，不创建 HTTP 服务/临时完整文件。 */
-private class SftpVideoLoader(
+internal class SftpVideoLoader(
     private val session: SftpSession,
     private val path: String,
     private val onError: () -> Unit,
@@ -86,6 +86,15 @@ private class SftpVideoLoader(
                     when (path.substringAfterLast('.').lowercase()) {
                         "mov" -> "com.apple.quicktime-movie"
                         "m4v" -> "com.apple.m4v-video"
+                        "mp3" -> "public.mp3"
+                        "m4a", "m4b" -> "com.apple.m4a-audio"
+                        "aac" -> "public.aac-audio"
+                        "wav" -> "com.microsoft.waveform-audio"
+                        "flac" -> "org.xiph.flac"
+                        "aif", "aiff" -> "public.aiff-audio"
+                        "caf" -> "com.apple.coreaudio-format"
+                        "ogg" -> "org.xiph.ogg"
+                        "opus" -> "org.xiph.opus"
                         else -> "public.mpeg-4"
                     }
             }

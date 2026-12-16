@@ -173,12 +173,24 @@ class TerminalController(
         herdrAppRemoteRows = buffer.rows
     }
 
+    /** 清除当前 Herdr App 选中状态（例如最后一个 pane 已关闭/退出，远端暂无活跃终端）。 */
+    fun clearHerdrAppSelection() {
+        herdrAppAddress = null
+        herdrAppSpace = ""
+        herdrAppTab = ""
+        herdrAppStatus = ""
+        herdrAppRemoteCols = 0
+        herdrAppRemoteRows = 0
+    }
+
     /** 收到最新 `hc ls --json` 列表时同步顶栏汇总与当前 pane 状态。 */
     fun syncHerdrAppTerminals(terminals: List<HerdrTerminalItem>) {
         herdrAppSummary = summarizeHerdrAgents(terminals)
-        val matched =
-            herdrAppAddress?.let { addr -> terminals.firstOrNull { it.address == addr } }
-                ?: terminals.firstOrNull()
+        val currentAlive = herdrAppAddress?.let { addr -> terminals.firstOrNull { it.address == addr } }
+        if (herdrAppAddress != null && currentAlive == null) {
+            herdrAppAddress = null
+        }
+        val matched = currentAlive ?: terminals.firstOrNull()
         if (matched != null) {
             herdrAppSpace = matched.spaceName
             herdrAppTab = matched.tabName
@@ -187,6 +199,8 @@ class TerminalController(
                 herdrAppRemoteCols = matched.cols
                 herdrAppRemoteRows = matched.rows
             }
+        } else {
+            clearHerdrAppSelection()
         }
     }
 

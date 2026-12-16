@@ -6,6 +6,7 @@ import dev.termish.data.SECRET_SERVICE
 import dev.termish.data.SecretStore
 import dev.termish.data.secretAccountFor
 import dev.termish.ssh.AuthPrompt
+import dev.termish.ssh.CommandOutput
 import dev.termish.ssh.HostKeyInfo
 import dev.termish.ssh.SshCallbacks
 import dev.termish.ssh.SshConnection
@@ -99,6 +100,15 @@ fun summarizeHerdrAgents(terminals: List<HerdrTerminalItem>): HerdrAgentSummary 
         working = working,
         error = error,
     )
+}
+
+/** 新建 Herdr 终端结果：返回新建终端地址与同步后的完整列表，便于 UI 创建后自动跳转附着。 */
+data class HerdrSpawnResult(
+    val createdAddress: String,
+    val terminals: List<HerdrTerminalItem>,
+) {
+    val createdItem: HerdrTerminalItem?
+        get() = terminals.firstOrNull { it.address == createdAddress }
 }
 
 /** 原地切换 Herdr App pane 的远端状态结果。 */
@@ -246,6 +256,9 @@ object HerdrCoreManager {
             "trap 'rm -f \"\$TARGET\" \"\$ACTIVE\" \"\$SPID\" \"\$LPID\"' EXIT HUP INT TERM\n" +
             "[ -n \"\$INIT_ADDR\" ] && printf '%s' \"\$INIT_ADDR\" > \"\$TARGET\"\n" +
             "while :; do\n" +
+            "  if [ ! -t 0 ] || [ ! -t 1 ]; then\n" +
+            "    exit 0\n" +
+            "  fi\n" +
             "  ADDR=\$(cat \"\$TARGET\" 2>/dev/null)\n" +
             "  if [ -z \"\$ADDR\" ]; then\n" +
             "    ADDR=\$(hc ls --json 2>/dev/null | grep -o '\"address\":\"[^\"]*\"' | head -n1 | cut -d'\"' -f4)\n" +
@@ -253,13 +266,13 @@ object HerdrCoreManager {
             "  fi\n" +
             "  if [ -z \"\$ADDR\" ]; then\n" +
             "    rm -f \"\$ACTIVE\"\n" +
-            "    printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H'\n" +
-            "    echo '[Herdr App] waiting for terminal (tap switch)...'\n" +
+            "    printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H' || exit 0\n" +
+            "    echo '[Herdr App] waiting for terminal (tap switch)...' || exit 0\n" +
             "    sleep 2 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"\n" +
             "    continue\n" +
             "  fi\n" +
             "  printf '%s' \"\$ADDR\" > \"\$ACTIVE\"\n" +
-            "  printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H'\n" +
+            "  printf '\\033[?1049l\\033[!p\\033[3J\\033[2J\\033[H' || exit 0\n" +
             "  hc attach --history 1000 \"\$ADDR\"\n" +
             "  RC=\$?\n" +
             "  rm -f \"\$ACTIVE\"\n" +
@@ -267,7 +280,16 @@ object HerdrCoreManager {
             "  if [ \"\$RC\" -eq 0 ] || ( [ -n \"\$NEXT\" ] && [ \"\$NEXT\" != \"\$ADDR\" ] ); then\n" +
             "    continue\n" +
             "  fi\n" +
-            "  echo \"[attach exited: \$RC] reattaching in 1s...\"\n" +
+            "  if [ \"\$RC\" -eq 3 ] || [ \"\$RC\" -eq 11 ]; then\n" +
+            "    rm -f \"\$TARGET\"\n" +
+            "    continue\n" +
+            "  fi\n" +
+            "  LIVE_JSON=\$(hc ls --json 2>/dev/null)\n" +
+            "  if [ \$? -eq 0 ] && ! printf '%s' \"\$LIVE_JSON\" | grep -q \"\\\"address\\\":\\\"\$ADDR\\\"\"; then\n" +
+            "    rm -f \"\$TARGET\"\n" +
+            "    continue\n" +
+            "  fi\n" +
+            "  echo \"[attach exited: \$RC] reattaching in 1s...\" || exit 0\n" +
             "  sleep 1 & echo \$! > \"\$SPID\"; wait \$! 2>/dev/null; rm -f \"\$SPID\"\n" +
             "done\n"
 
@@ -509,6 +531,79 @@ object HerdrCoreManager {
         }
     }
 
+    /** 将用户输入的启动命令拆分为 argv 列表（支持单/双引号）；留空时返回空列表以交给远端默认 Shell。 */
+    internal fun tokenizeCommand(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val tokens = ArrayList<String>()
+        val cur = StringBuilder()
+        var quote: Char? = null
+        var hasToken = false
+        for (ch in trimmed) {
+            when {
+                quote != null -> {
+                    if (ch == quote) {
+                        quote = null
+                    } else {
+                        cur.append(ch)
+                    }
+                }
+                ch == '\'' || ch == '"' -> {
+                    quote = ch
+                    hasToken = true
+                }
+                ch.isWhitespace() -> {
+                    if (hasToken) {
+                        tokens += cur.toString()
+                        cur.clear()
+                        hasToken = false
+                    }
+                }
+                else -> {
+                    cur.append(ch)
+                    hasToken = true
+                }
+            }
+        }
+        if (hasToken) tokens += cur.toString()
+        return tokens
+    }
+
+    /** 构造 `hc run` 远端命令：未填启动命令时不传 argv，由远端 herdr-core 自动启动宿主默认 Shell（macOS zsh / Linux bash）。 */
+    internal fun buildSpawnRunCommand(
+        cwd: String,
+        command: String,
+        newSpaceId: String,
+        tabId: String,
+        resolvedSpace: String,
+        resolvedTab: String,
+    ): String {
+        val trimmedCwd = cwd.trim()
+        val safeSpace = resolvedSpace.replace("'", "'\\''")
+        val safeTab = resolvedTab.replace("'", "'\\''")
+        val cwdFlag =
+            when {
+                trimmedCwd.isEmpty() || trimmedCwd == "~" -> ""
+                trimmedCwd.startsWith("~/") ->
+                    " --cwd \"\$HOME\"/'${trimmedCwd.removePrefix("~/").replace("'", "'\\''")}'"
+                else -> " --cwd '${trimmedCwd.replace("'", "'\\''")}'"
+            }
+        val labelFlags =
+            " --label 'herdr.space=$newSpaceId'" +
+                " --label 'herdr.tab=$tabId'" +
+                " --label 'herdr.seen=0'" +
+                " --label 'where=$safeSpace / $safeTab'"
+        val cmdArgs = tokenizeCommand(command)
+        val argvSuffix =
+            if (cmdArgs.isEmpty()) {
+                ""
+            } else {
+                " -- " + cmdArgs.joinToString(" ") { "'${it.replace("'", "'\\''")}'" }
+            }
+        return "$PATH_PREFIX; command -v hc >/dev/null 2>&1 || { echo 'HC_MISSING' >&2; exit 127; }; " +
+            "hc run --bg --keep --no-parent --json$cwdFlag$labelFlags$argvSuffix"
+    }
+
     suspend fun spawnTerminal(
         host: Host,
         repository: HostRepository,
@@ -519,34 +614,27 @@ object HerdrCoreManager {
         targetSpaceId: String? = null,
         activeSession: SshSession? = null,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
-    ): Result<List<HerdrTerminalItem>> {
+    ): Result<HerdrSpawnResult> {
         val trimmedCwd = cwd.trim()
-        val safeCwd = trimmedCwd.replace("'", "'\\''")
-        val safeCmd = command.trim().ifEmpty { "zsh" }.replace("'", "'\\''")
         val explicitSpaceName = spaceName.trim()
         val resolvedSpace =
             explicitSpaceName
                 .ifEmpty { trimmedCwd.trimEnd('/').substringAfterLast('/').ifEmpty { "~" } }
         val resolvedTab = tabName.trim().ifEmpty { "1" }
-        val safeSpace = resolvedSpace.replace("'", "'\\''")
-        val safeTab = resolvedTab.replace("'", "'\\''")
         val newSpaceId = targetSpaceId?.takeIf { it.isNotBlank() } ?: HerdrAppDocument.freshId("sp")
         val tabId = HerdrAppDocument.freshId("tb")
         val paneId = HerdrAppDocument.freshId("p")
-        val cwdFlag =
-            when {
-                trimmedCwd.isEmpty() || trimmedCwd == "~" -> ""
-                trimmedCwd.startsWith("~/") -> " --cwd \"\$HOME/${safeCwd.removePrefix("~/")}\""
-                else -> " --cwd '$safeCwd'"
-            }
-        val labelFlags =
-            " --label 'herdr.space=$newSpaceId'" +
-                " --label 'herdr.tab=$tabId'" +
-                " --label 'herdr.seen=0'" +
-                " --label 'where=$safeSpace / $safeTab'"
-        val runCmd = "$PATH_PREFIX; hc run --bg --keep --no-parent --json$cwdFlag$labelFlags '$safeCmd'"
-        val runOut =
-            runRemote(
+        val runCmd =
+            buildSpawnRunCommand(
+                cwd = trimmedCwd,
+                command = command,
+                newSpaceId = newSpaceId,
+                tabId = tabId,
+                resolvedSpace = resolvedSpace,
+                resolvedTab = resolvedTab,
+            )
+        val runRes =
+            runRemoteDetailed(
                 host = host,
                 repository = repository,
                 command = runCmd,
@@ -554,9 +642,19 @@ object HerdrCoreManager {
                 activeSession = activeSession,
                 onAuthPrompt = onAuthPrompt,
             ).getOrElse { return Result.failure(it) }
-        val spawned =
-            HerdrAppDocument.parseRunResult(runOut)
-                ?: return listTerminals(host, repository, activeSession, onAuthPrompt)
+        val spawned = HerdrAppDocument.parseRunResult(runRes.stdout)
+        if (spawned == null) {
+            val detail =
+                when {
+                    runRes.stderr.contains("HC_MISSING") || runRes.stdout.contains("HC_MISSING") ->
+                        "远端未安装 herdr-core (hc)"
+                    else ->
+                        HerdrAppDocument.parseErrorMessage(runRes.stderr)
+                            ?: HerdrAppDocument.parseErrorMessage(runRes.stdout)
+                            ?: "创建终端失败 (exit ${runRes.exitCode ?: -1})"
+                }
+            return Result.failure(IllegalStateException(detail))
+        }
         val (newAddress, spawnedCwd) = spawned
         val folderForDoc = spawnedCwd.ifBlank { trimmedCwd }
         val docSpaceName = if (targetSpaceId.isNullOrBlank()) explicitSpaceName else resolvedSpace
@@ -587,6 +685,11 @@ object HerdrCoreManager {
                     emptyList()
                 }
             updatedDoc to patches
+        }.map { terminals ->
+            HerdrSpawnResult(
+                createdAddress = newAddress,
+                terminals = terminals,
+            )
         }
     }
 
@@ -684,12 +787,6 @@ object HerdrCoreManager {
         return session
     }
 
-    /**
-     * 执行远端 `hc` 控制面命令：
-     * 1. 若已有同主机已认证的活跃终端会话 [activeSession]，直接复用其 exec 通道
-     *    （零二次握手、无需为加密私钥/2FA 二次输入口令）；
-     * 2. 否则复用按 host.id 缓存的独立 auth-only 连接，断线自动重连一次并透传 [onAuthPrompt]。
-     */
     private suspend fun runRemote(
         host: Host,
         repository: HostRepository,
@@ -698,16 +795,39 @@ object HerdrCoreManager {
         activeSession: SshSession? = null,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
     ): Result<String> =
+        runRemoteDetailed(
+            host = host,
+            repository = repository,
+            command = command,
+            timeoutMs = timeoutMs,
+            activeSession = activeSession,
+            onAuthPrompt = onAuthPrompt,
+        ).map { it.stdout }
+
+    /**
+     * 执行远端 `hc` 控制面命令并返回 stdout + stderr + exitCode：
+     * 1. 若已有同主机已认证的活跃终端会话 [activeSession]，直接复用其 exec 通道
+     *    （零二次握手、无需为加密私钥/2FA 二次输入口令）；
+     * 2. 否则复用按 host.id 缓存的独立 auth-only 连接，断线自动重连一次并透传 [onAuthPrompt]。
+     */
+    private suspend fun runRemoteDetailed(
+        host: Host,
+        repository: HostRepository,
+        command: String,
+        timeoutMs: Long,
+        activeSession: SshSession? = null,
+        onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
+    ): Result<CommandOutput> =
         withContext(ioDispatcher()) {
             sessionMutex.withLock {
                 runCatching {
                     if (activeSession != null && activeSession.isActive()) {
-                        val reused = runCatching { activeSession.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
+                        val reused = runCatching { activeSession.runCommandDetailed(command, timeoutMs = timeoutMs) }.getOrNull()
                         if (reused != null) return@runCatching reused
                     }
                     val existing = sessionsLock.withLock { sessions[host.id] }
                     if (existing != null) {
-                        val out = runCatching { existing.runCommand(command, timeoutMs = timeoutMs) }.getOrNull()
+                        val out = runCatching { existing.runCommandDetailed(command, timeoutMs = timeoutMs) }.getOrNull()
                         if (out != null) return@runCatching out
                         runCatching { existing.close() }
                         sessionsLock.withLock {
@@ -725,7 +845,7 @@ object HerdrCoreManager {
                                 false
                             }
                         }
-                    val out = fresh.runCommand(command, timeoutMs = timeoutMs)
+                    val out = fresh.runCommandDetailed(command, timeoutMs = timeoutMs)
                     if (!cached) {
                         runCatching { fresh.close() }
                     }

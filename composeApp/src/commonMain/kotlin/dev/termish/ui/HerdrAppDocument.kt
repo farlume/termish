@@ -264,6 +264,37 @@ internal object HerdrAppDocument {
         return address to cwd
     }
 
+    /** 从 `hc` 失败输出（stderr/stdout 的 JSON error 或纯文本）提取可读错误摘要。 */
+    fun parseErrorMessage(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            val obj = runCatching { json.parseToJsonElement(trimmed.substring(start, end + 1)).jsonObject }.getOrNull()
+            val errEl = obj?.get("error")
+            when (errEl) {
+                is JsonObject -> {
+                    val msg = errEl.str("message").trim()
+                    val hint = errEl.str("hint").trim()
+                    if (msg.isNotEmpty()) {
+                        return if (hint.isNotEmpty()) "$msg ($hint)" else msg
+                    }
+                }
+                is JsonPrimitive -> {
+                    val msg = errEl.contentOrNull.orEmpty().trim()
+                    if (msg.isNotEmpty()) return msg
+                }
+                else -> Unit
+            }
+        }
+        return trimmed
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.take(200)
+    }
+
     /** 递归提取布局节点树中所有绑定的 terminal 地址（含 children 与 floating）。 */
     fun collectTerminalsInNode(
         node: JsonObject?,

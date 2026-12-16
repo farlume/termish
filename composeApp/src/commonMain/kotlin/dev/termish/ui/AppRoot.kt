@@ -1350,8 +1350,23 @@ fun AppRoot(repository: HostRepository) {
                                                     repository = repository,
                                                     activeSession = activeSsh,
                                                 ).onSuccess { list ->
+                                                    val prevAddr = ctrl.herdrAppAddress
                                                     ctrl.syncHerdrAppTerminals(list)
-                                                    if (autoFitPending && ctrl.herdrAppSizeMismatch) {
+                                                    if (prevAddr != null && list.none { it.address == prevAddr }) {
+                                                        val next = list.firstOrNull()
+                                                        if (next != null) {
+                                                            HerdrCoreManager
+                                                                .switchTerminal(
+                                                                    host = activeHerdrHost,
+                                                                    repository = repository,
+                                                                    controlToken = ctrl.herdrAppControlToken,
+                                                                    address = next.address,
+                                                                    activeSession = activeSsh,
+                                                                ).onSuccess { res ->
+                                                                    ctrl.applyHerdrSwitchResult(next.address, res)
+                                                                }
+                                                        }
+                                                    } else if (autoFitPending && ctrl.herdrAppSizeMismatch) {
                                                         ctrl.reattachHerdrApp()
                                                     }
                                                 }
@@ -1607,6 +1622,33 @@ fun AppRoot(repository: HostRepository) {
                                                     onReattach = { herdrAppTerminal.reattachHerdrApp() },
                                                     onTerminalsUpdated = { list ->
                                                         herdrAppTerminal.syncHerdrAppTerminals(list)
+                                                    },
+                                                    onActiveTerminalClosed = { fallback ->
+                                                        if (fallback == null) {
+                                                            herdrAppTerminal.clearHerdrAppSelection()
+                                                        } else {
+                                                            herdrAppTerminal.updateHerdrAppSelection(fallback)
+                                                            if (herdrAppTerminal.status == ConnStatus.CONNECTED) {
+                                                                scope.launch {
+                                                                    HerdrCoreManager
+                                                                        .switchTerminal(
+                                                                            host = activeHerdrHost,
+                                                                            repository = repository,
+                                                                            controlToken = herdrAppTerminal.herdrAppControlToken,
+                                                                            address = fallback.address,
+                                                                            activeSession = activeHerdrSessionProvider(),
+                                                                            onAuthPrompt = herdrAuthPrompt,
+                                                                        ).onSuccess { res ->
+                                                                            herdrAppTerminal.applyHerdrSwitchResult(
+                                                                                address = fallback.address,
+                                                                                result = res,
+                                                                            )
+                                                                        }
+                                                                }
+                                                            } else {
+                                                                herdrAppTerminal.setPendingHerdrAppAddress(fallback.address)
+                                                            }
+                                                        }
                                                     },
                                                     activeSessionProvider = activeHerdrSessionProvider,
                                                     awaitingAuth = awaitingHerdrAuth,

@@ -394,6 +394,12 @@ class SftpLogicTest {
         assertEquals(SftpFileKind.IMAGE, fileKindOf("diagram.svg"))
         assertEquals(SftpFileKind.VIDEO, fileKindOf("clip.mp4"))
         assertEquals(SftpFileKind.AUDIO, fileKindOf("song.mp3"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("voice.m4a"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("book.m4b"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("lossless.flac"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("memo.opus"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("sample.aiff"))
+        assertEquals(SftpFileKind.AUDIO, fileKindOf("clip.caf"))
         assertEquals(SftpFileKind.ARCHIVE, fileKindOf("backup.tar.gz"))
         assertEquals(SftpFileKind.CODE, fileKindOf("Main.kt"))
         assertEquals(SftpFileKind.MD, fileKindOf("notes.md"))
@@ -423,4 +429,31 @@ class SftpLogicTest {
             }
             Unit
         }
+
+    // ---------- 音频播放器格式化与倍速 ----------
+
+    @Test
+    fun formatAudioDurationFormatsMinutesAndHours() {
+        assertEquals("00:00", formatAudioDuration(-100))
+        assertEquals("00:00", formatAudioDuration(0))
+        assertEquals("00:09", formatAudioDuration(9_500))
+        assertEquals("03:45", formatAudioDuration((3 * 60 + 45) * 1000L))
+        assertEquals("1:02:05", formatAudioDuration((3600 + 2 * 60 + 5) * 1000L))
+    }
+
+    @Test
+    fun nextAudioSpeedCyclesAndFormats() {
+        assertEquals(1.25f, nextAudioSpeed(1.0f))
+        assertEquals(1.5f, nextAudioSpeed(1.25f))
+        assertEquals(2.0f, nextAudioSpeed(1.5f))
+        assertEquals(0.75f, nextAudioSpeed(2.0f))
+        assertEquals(1.0f, nextAudioSpeed(0.75f))
+        assertEquals(1.0f, nextAudioSpeed(3.0f))
+
+        assertEquals("0.75x", formatAudioSpeed(0.75f))
+        assertEquals("1x", formatAudioSpeed(1.0f))
+        assertEquals("1.25x", formatAudioSpeed(1.25f))
+        assertEquals("1.5x", formatAudioSpeed(1.5f))
+        assertEquals("2x", formatAudioSpeed(2.0f))
+    }
 }
