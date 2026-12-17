@@ -32,6 +32,7 @@ import net.schmizz.sshj.userauth.keyprovider.FileKeyProvider
 import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
 import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
 import net.schmizz.sshj.userauth.method.AuthMethod
+import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.userauth.method.AuthPassword
 import net.schmizz.sshj.userauth.method.AuthPublickey
 import net.schmizz.sshj.userauth.method.ChallengeResponseProvider
@@ -477,6 +478,8 @@ class SshSessionSshj(
 
     private fun authenticate() {
         val methods = ArrayList<AuthMethod>()
+
+        methods.add(AuthNone())
 
         connection.privateKeyPem?.let { pem ->
             loadKeyProvider(pem)?.let { methods.add(AuthPublickey(it)) }
