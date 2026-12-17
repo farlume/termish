@@ -328,6 +328,7 @@ fun HerdrSpacesScreen(
     var terminals by remember(host.id) { mutableStateOf(HerdrCoreManager.cachedTerminals(host.id)) }
     var loading by remember(host.id) { mutableStateOf(terminals.isEmpty()) }
     var installing by remember { mutableStateOf(false) }
+    var spawning by remember(host.id) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSpace by remember(host.id) { mutableStateOf<String?>(null) }
     var pendingKill by remember { mutableStateOf<HerdrTerminalItem?>(null) }
@@ -463,6 +464,7 @@ fun HerdrSpacesScreen(
                                 palette = palette,
                                 mono = mono,
                                 onClick = {
+                                    if (spawning) return@SwitchActionRow
                                     newCmd = ""
                                     newDialogTarget =
                                         NewTerminalTarget(
@@ -510,6 +512,7 @@ fun HerdrSpacesScreen(
                                     palette = palette,
                                     mono = mono,
                                     onClick = {
+                                        if (spawning) return@SwitchActionRow
                                         newCmd = ""
                                         newDialogTarget =
                                             NewTerminalTarget(
@@ -661,42 +664,54 @@ fun HerdrSpacesScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !spawning,
                     onClick = {
+                        if (spawning) return@TextButton
+                        spawning = true
+                        val reqCwd = cwdInput
+                        val reqCmd = newCmd
+                        val reqSpace = fixedSpace ?: spaceInput
+                        val reqTab = tabInput
+                        val reqSpaceId = fixedSpaceId
                         newDialogTarget = null
                         scope.launch {
-                            HerdrCoreManager
-                                .spawnTerminal(
-                                    host = host,
-                                    repository = repository,
-                                    cwd = cwdInput,
-                                    command = newCmd,
-                                    spaceName = fixedSpace ?: spaceInput,
-                                    tabName = tabInput,
-                                    targetSpaceId = fixedSpaceId,
-                                    activeSession = activeSessionProvider(),
-                                    onAuthPrompt = onAuthPrompt,
-                                ).onSuccess { spawned ->
-                                    applyTerminals(spawned.terminals)
-                                    val created = spawned.createdItem
-                                    if (created != null) {
-                                        selectedSpace = created.spaceName
-                                        onAttach(created, false)
-                                    } else {
-                                        val targetSpace =
-                                            (fixedSpace ?: spaceInput)
-                                                .trim()
-                                                .ifEmpty {
-                                                    cwdInput
-                                                        .trim()
-                                                        .trimEnd('/')
-                                                        .substringAfterLast('/')
-                                                        .ifEmpty { "~" }
-                                                }
-                                        if (spawned.terminals.any { it.spaceName == targetSpace }) {
-                                            selectedSpace = targetSpace
+                            try {
+                                HerdrCoreManager
+                                    .spawnTerminal(
+                                        host = host,
+                                        repository = repository,
+                                        cwd = reqCwd,
+                                        command = reqCmd,
+                                        spaceName = reqSpace,
+                                        tabName = reqTab,
+                                        targetSpaceId = reqSpaceId,
+                                        activeSession = activeSessionProvider(),
+                                        onAuthPrompt = onAuthPrompt,
+                                    ).onSuccess { spawned ->
+                                        applyTerminals(spawned.terminals)
+                                        val created = spawned.createdItem
+                                        if (created != null) {
+                                            selectedSpace = created.spaceName
+                                            onAttach(created, false)
+                                        } else {
+                                            val targetSpace =
+                                                reqSpace
+                                                    .trim()
+                                                    .ifEmpty {
+                                                        reqCwd
+                                                            .trim()
+                                                            .trimEnd('/')
+                                                            .substringAfterLast('/')
+                                                            .ifEmpty { "~" }
+                                                    }
+                                            if (spawned.terminals.any { it.spaceName == targetSpace }) {
+                                                selectedSpace = targetSpace
+                                            }
                                         }
-                                    }
-                                }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
+                                    }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
+                            } finally {
+                                spawning = false
+                            }
                         }
                     },
                 ) {

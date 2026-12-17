@@ -62,13 +62,13 @@ class HerdrCoreManagerTest {
             HerdrCoreManager.buildSpawnRunCommand(
                 cwd = "/home/icelew/llm_deploy",
                 command = "   ",
-                newSpaceId = "sp1",
-                tabId = "tb1",
-                resolvedSpace = "llm-studio",
-                resolvedTab = "tab 2",
+                requestId = "req_1",
             )
         assertTrue(defaultShellCmd.contains("hc run --bg --keep --no-parent --json"))
         assertTrue(defaultShellCmd.contains("--cwd '/home/icelew/llm_deploy'"))
+        assertTrue(defaultShellCmd.contains("--label 'termish.req=req_1'"))
+        assertFalse(defaultShellCmd.contains("herdr.space="), "不得在 hc run 阶段提前打 herdr.space，防止桌面端抢先领养产生双 pane")
+        assertFalse(defaultShellCmd.contains("where="), "不得在 hc run 阶段提前打 where，防止轮询补录产生双 pane")
         assertFalse(defaultShellCmd.contains("'zsh'"), "留空命令不得硬编码 zsh，应交由远端默认 Shell（如 NAS 的 bash）")
         assertFalse(defaultShellCmd.contains(" -- "), "留空命令不应附加 argv")
 
@@ -76,12 +76,10 @@ class HerdrCoreManagerTest {
             HerdrCoreManager.buildSpawnRunCommand(
                 cwd = "~/work dir",
                 command = "claude --resume 'my task'",
-                newSpaceId = "sp1",
-                tabId = "tb2",
-                resolvedSpace = "work",
-                resolvedTab = "2",
+                requestId = "req_2",
             )
         assertTrue(customCmd.contains("--cwd \"\$HOME\"/'work dir'"))
+        assertTrue(customCmd.contains("--label 'termish.req=req_2'"))
         assertTrue(customCmd.endsWith(" -- 'claude' '--resume' 'my task'"))
     }
 
@@ -230,5 +228,79 @@ class HerdrCoreManagerTest {
 
         val afterRemoveAll = HerdrAppDocument.removeTerminalFromDocument(afterRemoveOne, "t11")!!
         assertTrue(HerdrAppDocument.collectAllDocumentAddresses(afterRemoveAll).isEmpty())
+    }
+
+    @Test
+    fun addTabMergeAndReconcilePreventDuplicatePanesForSameTerminal() {
+        val (docWithT10, _) =
+            HerdrAppDocument.addTabToDocument(
+                doc = HerdrAppDocument.emptyDocument(),
+                targetSpaceId = null,
+                spaceName = "api",
+                folder = "/work/api",
+                newSpaceId = "sp_api",
+                tabId = "tb_1",
+                tabName = "1",
+                paneId = "p_1",
+                address = "t10",
+            )
+
+        // 同一终端地址已在文档中时，再次 addTabToDocument 不得追加重复 Tab/Space
+        val (dedupDoc, resolvedSpaceId) =
+            HerdrAppDocument.addTabToDocument(
+                doc = docWithT10,
+                targetSpaceId = "sp_api",
+                spaceName = "api",
+                folder = "/work/api",
+                newSpaceId = "sp_other",
+                tabId = "tb_dup",
+                tabName = "tab 2",
+                paneId = "p_dup",
+                address = "t10",
+            )
+        assertEquals(docWithT10, dedupDoc)
+        assertEquals("sp_api", resolvedSpaceId)
+
+        // 历史脏文档含重复引用同一终端地址时，mergeTerminals 仅产出一条记录
+        val dirtyDoc =
+            HerdrAppDocument
+                .parseDocSnapshot(
+                    HerdrAppDocument.parseRpcResponses(
+                        """{"id":1,"jsonrpc":"2.0","result":{"version":1,"value":{"spaces":[{"id":"sp_api","name":"api","folder":"/work/api","tabs":[""" +
+                            """{"id":"tb_1","name":"1","root":{"id":"tb_1","type":"row","children":[{"id":"p_1","type":"block","content":{"terminal":"t10"}}]}},""" +
+                            """{"id":"tb_2","name":"tab 2","root":{"id":"tb_2","type":"row","children":[{"id":"p_2","type":"block","content":{"terminal":"t10"}}]}}""" +
+                            """]}]}}}""",
+                    )[1],
+                )!!
+                .value
+        val records =
+            listOf(
+                HerdrAppDocument.RawTerminalRecord(
+                    address = "t10",
+                    agent = "bash",
+                    cwd = "/work/api",
+                    liveCwd = "/work/api",
+                    state = "live",
+                    status = "",
+                    where = "api / 1",
+                    parent = null,
+                    labels = mapOf("herdr.space" to "sp_api", "where" to "api / 1"),
+                ),
+                // 已带 herdr.space 但尚未写入文档（如桌面端正在同步），reconcileUnplacedTerminals 不得抢录
+                HerdrAppDocument.RawTerminalRecord(
+                    address = "t11",
+                    agent = "zsh",
+                    cwd = "/work/api",
+                    liveCwd = "/work/api",
+                    state = "live",
+                    status = "",
+                    where = "api / tab 2",
+                    parent = null,
+                    labels = mapOf("herdr.space" to "sp_api", "where" to "api / tab 2"),
+                ),
+            )
+        val merged = HerdrAppDocument.mergeTerminals(dirtyDoc, records)
+        assertEquals(1, merged.count { it.address == "t10" }, "同一 terminal 不得在列表中出现两次")
+        assertEquals(null, HerdrAppDocument.reconcileUnplacedTerminals(dirtyDoc, records))
     }
 }

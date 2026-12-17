@@ -1674,6 +1674,8 @@ class TerminalControllerTest {
             """{"spaces":[{"id":"sp_1","name":"","folder":"/Users/liubing","tabs":[{"id":"tb_1","name":"","root":{"id":"tb_1","type":"row","children":[{"id":"p_1","type":"block","content":{"terminal":"t2v"}}]}}]}]}"""
         var injectedConflictOnce = true
         var setCalls = 0
+        var labelCalls = 0
+        var labelSentBeforeDocCommit = false
         val liveTerminals = mutableListOf("t2v")
 
         val active =
@@ -1690,6 +1692,9 @@ class TerminalControllerTest {
                         }
                         cmd.contains("\"method\":\"doc.set\"") -> {
                             setCalls++
+                            if (cmd.contains("\"method\":\"terminal.label\"")) {
+                                labelSentBeforeDocCommit = true
+                            }
                             if (injectedConflictOnce) {
                                 injectedConflictOnce = false
                                 docVersion++
@@ -1706,6 +1711,13 @@ class TerminalControllerTest {
                                 docVersion++
                                 """{"id":1,"jsonrpc":"2.0","result":{"version":$docVersion}}"""
                             }
+                        }
+                        cmd.contains("\"method\":\"terminal.label\"") -> {
+                            labelCalls++
+                            if (!docJson.contains("\"terminal\":\"t2y\"")) {
+                                labelSentBeforeDocCommit = true
+                            }
+                            """{"id":1,"jsonrpc":"2.0","result":{}}"""
                         }
                         cmd.contains("\"method\":\"doc.get\"") -> {
                             val termsJson =
@@ -1739,6 +1751,8 @@ class TerminalControllerTest {
                         ).getOrThrow()
 
                 assertEquals(2, setCalls, "首次 doc.set 冲突后应自动重读 version 重试成功")
+                assertEquals(1, labelCalls, "doc.set 成功后才应发送一次 terminal.label")
+                assertFalse(labelSentBeforeDocCommit, "不得在 doc.set 提交成功前发送 terminal.label")
                 assertEquals("t2y", afterSpawn.createdAddress)
                 assertEquals("t2y", afterSpawn.createdItem?.address)
                 assertEquals(listOf("t2v", "t2y"), afterSpawn.terminals.map { it.address })
@@ -1793,6 +1807,92 @@ class TerminalControllerTest {
                 assertTrue(res.isFailure, "hc run 失败时必须返回失败，禁止静默吞错")
                 val msg = res.exceptionOrNull()?.message.orEmpty()
                 assertTrue(msg.contains("cannot start \"zsh\""), "错误文案应包含远端 stderr 真实原因: $msg")
+            }
+        } finally {
+            HerdrCoreManager.sessionFactory = origFactory
+        }
+    }
+
+    @Test
+    fun herdrCoreManagerSpawnRecoversViaRequestIdWithoutDuplicateRunWhenChannelDrops() {
+        val origFactory = HerdrCoreManager.sessionFactory
+        var hcRunCount = 0
+        var capturedReqId: String? = null
+        var docVersion = 5L
+        var docJson = """{"spaces":[]}"""
+        val liveTerminals = mutableListOf<Pair<String, String>>() // (addr, reqId)
+
+        val freshDelegate =
+            FakeSsh(
+                commandHandler = { cmd ->
+                    when {
+                        cmd.contains("hc run ") -> {
+                            hcRunCount++
+                            """{"address":"t_dup","cwd":"/work"}"""
+                        }
+                        cmd.contains("\"method\":\"doc.get\"") -> {
+                            val termsJson =
+                                liveTerminals.joinToString(",") { (addr, reqId) ->
+                                    """{"address":"$addr","argv":["bash"],"cwd":"/work","foreground":{"cwd":"/work","name":"bash"},"labels":{"termish.req":"$reqId"},"parent":null,"state":"live"}"""
+                                }
+                            """{"id":1,"jsonrpc":"2.0","result":{"value":$docJson,"version":$docVersion}}""" +
+                                "\n" +
+                                """{"id":2,"jsonrpc":"2.0","result":{"terminals":[$termsJson]}}"""
+                        }
+                        cmd.contains("\"method\":\"doc.set\"") -> {
+                            val line = cmd.lineSequence().first { it.contains("\"method\":\"doc.set\"") }
+                            val params = (Json.parseToJsonElement(line) as JsonObject)["params"] as JsonObject
+                            docJson = params["value"].toString()
+                            docVersion++
+                            """{"id":1,"jsonrpc":"2.0","result":{"version":$docVersion}}"""
+                        }
+                        cmd.contains("\"method\":\"terminal.label\"") -> """{"id":1,"jsonrpc":"2.0","result":{}}"""
+                        else -> ""
+                    }
+                },
+            )
+        val freshSession =
+            object : SshSession by freshDelegate {
+                override fun connectAuthOnly(): SessionInfo = SessionInfo("SSH-2.0-fake", HostKeyInfo("ssh-ed25519", "SHA256:test", "md5"), "kex")
+            }
+        HerdrCoreManager.sessionFactory = { _, _ -> freshSession }
+
+        // 模拟 activeSession 上执行 hc run 已在远端创建 t99，但读回 stdout 前连接断掉返回 null
+        val flakyActive =
+            object : SshSession by FakeSsh() {
+                override fun runCommandDetailed(
+                    command: String,
+                    timeoutMs: Long,
+                ): CommandOutput? {
+                    if (command.contains("hc run ")) {
+                        hcRunCount++
+                        capturedReqId = Regex("termish\\.req=([A-Za-z0-9_-]+)").find(command)?.groupValues?.get(1)
+                        liveTerminals += "t99" to capturedReqId.orEmpty()
+                        return null
+                    }
+                    return null
+                }
+            }
+
+        try {
+            runBlocking {
+                HerdrCoreManager.invalidateAllNow()
+                val res =
+                    HerdrCoreManager
+                        .spawnTerminal(
+                            host = host(),
+                            repository = repo(),
+                            cwd = "/work",
+                            command = "",
+                            spaceName = "work",
+                            tabName = "1",
+                            activeSession = flakyActive,
+                        ).getOrThrow()
+
+                assertEquals(1, hcRunCount, "远端已创建成功后通道断开，必须按 termish.req 回收，绝不可二次执行 hc run")
+                assertEquals("t99", res.createdAddress)
+                assertEquals(listOf("t99"), res.terminals.map { it.address })
+                assertEquals(1, Regex("\"terminal\":\"t99\"").findAll(docJson).count())
             }
         } finally {
             HerdrCoreManager.sessionFactory = origFactory

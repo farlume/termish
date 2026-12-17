@@ -316,6 +316,26 @@ internal object HerdrAppDocument {
         }
     }
 
+    fun findSpaceIdOfTerminal(
+        doc: JsonObject,
+        address: String,
+    ): String? {
+        val spaces = doc["spaces"] as? JsonArray ?: return null
+        for (s in spaces) {
+            val spaceObj = s as? JsonObject ?: continue
+            val tabs = spaceObj["tabs"] as? JsonArray ?: continue
+            for (t in tabs) {
+                val root = (t as? JsonObject)?.get("root") as? JsonObject
+                val addrs = ArrayList<String>()
+                collectTerminalsInNode(root, addrs)
+                if (address in addrs) {
+                    return spaceObj.str("id")
+                }
+            }
+        }
+        return null
+    }
+
     fun collectAllDocumentAddresses(doc: JsonObject): Set<String> {
         val set = LinkedHashSet<String>()
         val spaces = doc["spaces"] as? JsonArray ?: return set
@@ -381,7 +401,7 @@ internal object HerdrAppDocument {
                 val baseTabName = rawTabName.ifEmpty { "${tabIdx + 1}" }
                 val addrs = ArrayList<String>()
                 collectTerminalsInNode(tabObj["root"] as? JsonObject, addrs)
-                val liveAddrs = addrs.filter { it in byAddr }
+                val liveAddrs = addrs.distinct().filter { it in byAddr && it !in placedAddrs }
                 liveAddrs.forEachIndexed { paneIdx, addr ->
                     placedAddrs += addr
                     placed +=
@@ -484,6 +504,7 @@ internal object HerdrAppDocument {
 
     /**
      * 向 `herdr-app` 文档中新增一个 Tab（命中已有空间）或新建一个 Space + Tab。
+     * 若 [address] 已登记在文档中，直接保持原文档不变避免重复生成 pane/Tab。
      * 完整保留文档里所有其他空间、Tab 及未知字段。
      */
     fun addTabToDocument(
@@ -498,6 +519,10 @@ internal object HerdrAppDocument {
         address: String,
         recordsByAddress: Map<String, RawTerminalRecord> = emptyMap(),
     ): Pair<JsonObject, String> {
+        val existingSpaceId = findSpaceIdOfTerminal(doc, address)
+        if (existingSpaceId != null) {
+            return doc to existingSpaceId.ifBlank { targetSpaceId?.takeIf { it.isNotBlank() } ?: newSpaceId }
+        }
         val newTab = buildTabJson(tabId = tabId, tabName = tabName, paneId = paneId, address = address)
         val spaces = (doc["spaces"] as? JsonArray)?.toMutableList() ?: mutableListOf()
 
@@ -567,7 +592,8 @@ internal object HerdrAppDocument {
                 rec.state.equals("live", ignoreCase = true) &&
                     rec.parent == null &&
                     rec.address !in placed &&
-                    rec.where.contains(" / ")
+                    rec.where.contains(" / ") &&
+                    rec.labels["herdr.space"].isNullOrBlank()
             }
         if (candidates.isEmpty()) return null
 

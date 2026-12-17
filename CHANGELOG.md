@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [1.8.48] - 2026-12-17
+
+### 修复
+
+- **修复 Herdr App 创建 pane 时偶发出现两个 pane 的问题**：
+  - `hc run` 阶段仅附带内部幂等追踪标签 `termish.req`，不再提前写入 `herdr.space` / `herdr.tab` / `where`，待 `herdr-app` 布局文档 `doc.set` CAS 提交成功后再写入标签，彻底消除桌面端 `Herdr.app` 领养与手机端 4 秒轮询补录的竞态双 pane
+  - `HerdrCoreManager.spawnTerminal` 新增按 `termish.req` 核对的幂等创建流程，SSH 通道中途断开或超时时先检测远端是否已创建，避免回退重试导致远端实际拉起两个终端
+  - `HerdrAppDocument.addTabToDocument` 与 `mergeTerminals` 增加按 terminal `address` 去重保护，`reconcileUnplacedTerminals` 跳过已带 `herdr.space` 的终端
+  - `HerdrSpacesScreen` 新建 Workspace / Tab 弹窗增加防连点与并发创建状态锁
+
 ## [1.8.47] - 2026-12-16
 
 ### 新增
@@ -1023,7 +1033,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.47...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.48...HEAD
+[1.8.48]: https://github.com/farlume/termish/compare/v1.8.47...v1.8.48
 [1.8.47]: https://github.com/farlume/termish/compare/v1.8.46...v1.8.47
 [1.8.46]: https://github.com/farlume/termish/compare/v1.8.45...v1.8.46
 [1.8.45]: https://github.com/farlume/termish/compare/v1.8.44...v1.8.45
