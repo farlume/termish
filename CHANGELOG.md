@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [1.8.50] - 2026-12-19
+
+### 优化与修复
+
+- 终端历史可以逐像素滚动。优化 Herdr App 中的滚轮响应和惯性，复用全屏程序反复重绘的文字布局。
+- 大窗口终端默认字号调整到 15sp，与小窗口分别保存。保留之前调整过的非默认字号和目标列数设置。
+- Herdr App 的 pane 支持长按后拖选，松手即复制到手机。远端启用鼠标上报时也能本地选字，修正反向拖选和中文宽字符高亮。
+- 修复终端滚动后内联图片只剩空位的问题。保留可复用的 Kitty 图片数据，局部滚动和回看时按可见范围裁切。
+- 从工作区打开远程画面，支持快速缩放和切换直触、触控板与只读模式，重连保留视图设置。画质、帧率、显示器和文字增强可在现有连接中调整，需更新电脑端画面服务至 64。
+- 远程画面的剪贴板改为手动发送或获取，连接时不再自动读取手机剪贴板。
+
 ## [1.8.49] - 2026-12-18
 
 ### 新增
@@ -1047,7 +1058,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.49...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.50...HEAD
+[1.8.50]: https://github.com/farlume/termish/compare/v1.8.49...v1.8.50
 [1.8.49]: https://github.com/farlume/termish/compare/v1.8.48...v1.8.49
 [1.8.48]: https://github.com/farlume/termish/compare/v1.8.47...v1.8.48
 [1.8.47]: https://github.com/farlume/termish/compare/v1.8.46...v1.8.47

@@ -211,8 +211,6 @@ fun TerminalScreen(
     onReconnectScreenForHost: (Host) -> Unit = {},
     /** 屏幕推流服务安装（引导卡片按钮；按主机定位会话）。 */
     onInstallScreenService: (Host, String?) -> Unit = { _, _ -> },
-    /** 全屏推流参数切换（帧率/画质）：写远端配置后重建会话生效。 */
-    onStreamConfigChange: (Host, Int, String) -> Unit = { _, _, _ -> },
     /** 终端页小窗：当前主机活跃屏幕会话的 uiState（null = 不显示）；点击 = 就地全屏。 */
     screenPip: ScreenUiState? = null,
     /** 主机卡直接打开画面时的全屏请求；普通终端菜单启动为 null。 */
@@ -340,9 +338,6 @@ fun TerminalScreen(
                         onCloseScreenPip = onCloseScreenPip,
                         onInstallScreenService = onInstallScreenService,
                         onReconnectScreenForHost = onReconnectScreenForHost,
-                        onStreamConfigChange = { host, fps, scale ->
-                            onStreamConfigChange(host, fps, scale)
-                        },
                         herdrOverlay = tabHerdrOverlay,
                     )
                 is SessionTab.Sftp ->
@@ -461,11 +456,6 @@ fun TerminalScreen(
                     onInstallService = { password -> onInstallScreenService(fullHost, password) },
                     onClose = { setPipFullscreen(false) },
                     statusBarInsetTop = lastStatusBarTop,
-                    // ⚠️ 之前漏传（默认空实现）——全屏切档位回调从未到达 AppRoot
-                    onStreamConfigChange = { fps, scale ->
-                        onStreamConfigChange(fullHost, fps, scale)
-                    },
-                    onFpsIndex = { fps -> screenPip?.streamFps = fps },
                     // 展开/收起动画期间不上真实视频面（黑底占位）：动画把整个
                     // 容器 graphicsLayer 缩放，部分设备 SurfaceView 表面不跟随
                     // 缩放 → 画面卡成小窗尺寸的「亮点」/黑屏（用户反馈）。
@@ -527,8 +517,6 @@ private fun TerminalBody(
     onInstallScreenService: (Host, String?) -> Unit = { _, _ -> },
     /** 屏幕重连（就地全屏用，按主机定位会话）。 */
     onReconnectScreenForHost: (Host) -> Unit = {},
-    /** 全屏推流参数切换（帧率/画质）：写远端配置后重建会话生效。 */
-    onStreamConfigChange: (Host, Int, String) -> Unit = { _, _, _ -> },
     /** Herdr App 内嵌 switch 面板：仅覆盖终端画布区，保留底部快捷键工具栏。 */
     herdrOverlay: (@Composable () -> Unit)? = null,
 ) {
@@ -1115,7 +1103,7 @@ private fun TerminalBody(
                         TerminalView(
                             controller = controller,
                             theme = theme,
-                            fontSizeSp = settings.terminalFontSize.toFloat(),
+                            fontSizeSp = settings.fontForTerminal(isLargeTerminalWindow()).toFloat(),
                             targetCols = settings.terminalTargetCols,
                             coveredBottomPx = coveredBottomPx,
                             keyboardVisible = imeVisible,

@@ -407,14 +407,8 @@ class TerminalEmulator(
         when (mode) {
             0 -> buffer.eraseToEndOfScreen()
             1 -> buffer.eraseFromStartOfScreen()
-            2 -> {
-                buffer.eraseScreen()
-                buffer.images.clear()
-            }
-            3 -> {
-                buffer.eraseScreenAndScrollback()
-                buffer.images.clear()
-            }
+            2 -> buffer.eraseScreen()
+            3 -> buffer.eraseScreenAndScrollback()
         }
     }
 
@@ -731,10 +725,32 @@ class TerminalEmulator(
         val cols = parseItermDim(args["width"], buffer.cols).coerceIn(1, buffer.cols)
         val rows = parseItermDim(args["height"], 10).coerceIn(1, buffer.rows)
         val imageId = buffer.images.storeImage(bytes) ?: return
-        val startRow = buffer.absCursorRow()
-        val startCol = buffer.cursorCol
-        buffer.images.addPlacement(imageId, startRow, startCol, cols, rows)
-        repeat(rows) { buffer.newline() }
+        placeImage(imageId, cols, rows, true)
+    }
+
+    // Advance first. At the bottom of a scrolling region this moves older pictures
+    // but must not crop the incoming image before its rows have been allocated.
+    private fun placeImage(
+        imageId: Long,
+        cols: Int,
+        rows: Int,
+        advance: Boolean,
+        placement: Int? = null,
+        source: ImageSourceRect = ImageSourceRect(),
+    ) {
+        val col = buffer.cursorCol
+        val original = buffer.absCursorRow()
+        val inside = buffer.cursorRow in buffer.scrollTop..buffer.scrollBottom
+        if (advance) repeat(rows) { buffer.newline() }
+        val top = if (advance && inside) buffer.absCursorRow() - rows else original
+        val minRow =
+            if (inside && (buffer.altScreen || buffer.scrollTop != 0 || buffer.scrollBottom != buffer.rows - 1)) {
+                buffer.scrollbackSize() + buffer.scrollTop
+            } else {
+                0
+            }
+        val cut = (minRow - top).coerceAtLeast(0)
+        buffer.images.addPlacement(imageId, top + cut, col, cols, rows, placement, cut, source)
     }
 
     private fun parseItermDim(
@@ -796,24 +812,26 @@ class TerminalEmulator(
         val action = effectiveParams["a"] ?: "t"
         val quiet = effectiveParams["q"]?.toIntOrNull() ?: 0
         val kittyId = effectiveParams["i"]?.toIntOrNull()
+        val placement = effectiveParams["p"]?.toIntOrNull()
+
+        fun pixel(key: String) = effectiveParams[key]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val source = ImageSourceRect(pixel("x"), pixel("y"), pixel("w"), pixel("h"))
 
         when (action) {
             "d" -> {
                 val delTarget = effectiveParams["d"] ?: "a"
                 when (delTarget.lowercase()) {
-                    "a" -> buffer.images.clear()
-                    "i" -> if (kittyId != null) buffer.images.deleteByKittyId(kittyId)
+                    "a" -> buffer.images.removeKittyPlacements(buffer.scrollbackSize(), null, null, delTarget == "A")
+                    "i" -> if (kittyId != null) buffer.images.removeKittyPlacements(0, kittyId, placement, delTarget == "I")
                 }
             }
             "p" -> {
                 if (kittyId != null) {
                     val cols = effectiveParams["c"]?.toIntOrNull()?.coerceIn(1, buffer.cols) ?: (buffer.cols / 2).coerceAtLeast(1)
                     val rows = effectiveParams["r"]?.toIntOrNull()?.coerceIn(1, buffer.rows) ?: 8.coerceAtMost(buffer.rows)
-                    val ok = buffer.images.placeByKittyId(kittyId, buffer.absCursorRow(), buffer.cursorCol, cols, rows)
-                    if (ok && effectiveParams["C"] != "1") {
-                        repeat(rows) { buffer.newline() }
-                    }
-                    sendKittyResponse(kittyId, quiet, ok)
+                    val id = buffer.images.kittyImageId(kittyId)
+                    if (id != null) placeImage(id, cols, rows, effectiveParams["C"] != "1", placement, source)
+                    sendKittyResponse(kittyId, quiet, id != null)
                 }
             }
             "t", "T" -> {
@@ -846,10 +864,7 @@ class TerminalEmulator(
                 if (action == "T") {
                     val cols = effectiveParams["c"]?.toIntOrNull()?.coerceIn(1, buffer.cols) ?: (buffer.cols / 2).coerceAtLeast(1)
                     val rows = effectiveParams["r"]?.toIntOrNull()?.coerceIn(1, buffer.rows) ?: 8.coerceAtMost(buffer.rows)
-                    buffer.images.addPlacement(imageId, buffer.absCursorRow(), buffer.cursorCol, cols, rows)
-                    if (effectiveParams["C"] != "1") {
-                        repeat(rows) { buffer.newline() }
-                    }
+                    placeImage(imageId, cols, rows, effectiveParams["C"] != "1", placement, source)
                 }
                 sendKittyResponse(kittyId, quiet, ok = true)
             }

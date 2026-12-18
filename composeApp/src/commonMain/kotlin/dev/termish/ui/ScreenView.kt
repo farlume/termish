@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,12 +33,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Keyboard
@@ -48,6 +51,8 @@ import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -102,6 +107,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -122,9 +128,11 @@ import dev.termish.screen.ScreenControlPacket
 import dev.termish.screen.ScreenSession
 import dev.termish.screen.ScreenUiState
 import dev.termish.screen.ScreenVideoSurface
+import dev.termish.ui.theme.Corners
 import dev.termish.ui.theme.ScreenControlDimens
 import dev.termish.ui.theme.ScreenControlTokens
 import dev.termish.ui.theme.Sizes
+import dev.termish.ui.theme.Spacing
 import dev.termish.ui.theme.StatusColors
 import dev.termish.util.TermLog
 import dev.termish.util.monospaceFontFamily
@@ -151,10 +159,6 @@ fun ScreenContent(
     /** 状态栏高度（px，沉浸式隐藏前记录）：header 内容下移，返回按钮与终端页
      * tab 栏对齐（用户反馈：全屏返回按钮比终端页更靠上）。 */
     statusBarInsetTop: Int = 0,
-    /** 推流参数切换（帧率/画质）：写远端配置后重建会话生效。 */
-    onStreamConfigChange: (fps: Int, scale: String) -> Unit = { _, _ -> },
-    /** 帧率档位本地更新（异步重建前 UI 先反馈）。 */
-    onFpsIndex: (Int) -> Unit = {},
     /** 视频面是否上真 SurfaceView（展开动画期间 false，黑底占位——动画把整个
      * 容器从小窗尺寸 graphicsLayer 缩放到全屏，部分设备视频表面不跟随缩放，
      * 画面卡成小窗尺寸的「亮点」/黑屏；动画结束后再建面，surface 永远全尺寸） */
@@ -168,14 +172,17 @@ fun ScreenContent(
     @Suppress("DEPRECATION")
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val screenScope = androidx.compose.runtime.rememberCoroutineScope()
-    var lastPushedClip by remember(state) { mutableStateOf("") }
-    LaunchedEffect(state.connected, state.clipboardPush) {
-        if (state.connected && state.clipboardPush != null) {
-            val localText = clipboard.getText()?.text.orEmpty()
-            if (localText.isNotEmpty() && localText != lastPushedClip) {
-                lastPushedClip = localText
-                state.clipboardPush?.invoke(localText)
-            }
+    var notice by remember(state) { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2800)
+            notice = null
+        }
+    }
+    LaunchedEffect(state.configFailed) {
+        if (state.configFailed) {
+            notice = s.screen.failedConfig
+            state.configFailed = false
         }
     }
     val desktopFilePicker =
@@ -203,9 +210,7 @@ fun ScreenContent(
                     }
                 },
                 { remotePath ->
-                    if (remotePath != null) {
-                        state.clipboardPush?.invoke(remotePath)
-                    }
+                    notice = if (remotePath == null) s.screen.fileFailed else s.screen.fileSent
                 },
             ) ?: picked.close()
         }
@@ -225,7 +230,7 @@ fun ScreenContent(
     // 同步关闭工具栏回到初始态（否则工具栏残留 + 视频跳位——用户反馈）
     val imeHeightForSync = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(imeHeightForSync) {
-        if (keyboardOpen && imeHeightForSync <= 0) {
+        if (keyboardOpen && !shortcutGridOpen && imeHeightForSync <= 0) {
             keyboardOpen = false
         }
     }
@@ -242,8 +247,8 @@ fun ScreenContent(
     var activeMods by remember { mutableStateOf(0) }
     var capsOn by remember { mutableStateOf(false) }
     // 全屏手势（单指平移 + 双指缩放桌面）：zoomScale 放大倍数、panOffset 画面左上角偏移
-    var zoomScale by remember { mutableStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var zoomScale by state.zoom
+    var panOffset by state.pan
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var videoViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var virtualMouseOpen by remember { mutableStateOf(false) }
@@ -422,7 +427,16 @@ fun ScreenContent(
                         .offset { IntOffset(-rightControlAreaPx.roundToInt(), 0) }
                         .fillMaxHeight()
                         .width(with(density) { fullVideoWidthPx.toDp() })
-                        .onSizeChanged { videoViewportSize = it },
+                        .onSizeChanged { size ->
+                            val old = state.viewport
+                            if (size.width > 0 && size.height > 0) {
+                                if (old.width > 0 && old.height > 0 && size != old) {
+                                    panOffset = Offset(panOffset.x * size.width / old.width, panOffset.y * size.height / old.height)
+                                }
+                                state.viewport = size
+                            }
+                            videoViewportSize = size
+                        },
                 ) {
                     if (videoEnabled) {
                         state.player?.let { p ->
@@ -632,8 +646,16 @@ fun ScreenContent(
                                                 }
                                             }
                                             if (moved) {
-                                                state.cursorX = (state.cursorX + (d.x / w) * 1.25f).coerceIn(0f, 1f)
-                                                state.cursorY = (state.cursorY + (d.y / h) * 1.25f).coerceIn(0f, 1f)
+                                                state.cursorX = (state.cursorX + (d.x / w) * 1.25f / zoomScale).coerceIn(0f, 1f)
+                                                state.cursorY = (state.cursorY + (d.y / h) * 1.25f / zoomScale).coerceIn(0f, 1f)
+                                                if (zoomScale > 1f) {
+                                                    val hot = cursorHotspot(ScreenPoint(state.cursorX, state.cursorY), screenFrame(state))
+                                                    panOffset =
+                                                        Offset(
+                                                            followCursor(panOffset.x, hot.x, w, zoomScale),
+                                                            followCursor(panOffset.y, hot.y, h, zoomScale),
+                                                        )
+                                                }
                                                 val now = ch.uptimeMillis
                                                 if (now - lastMoveSentAt >= 16L) {
                                                     lastMoveSentAt = now
@@ -1155,17 +1177,22 @@ fun ScreenContent(
                 }
             }
 
-            // 全屏头部栏：与终端页 tab 栏同款（半透明黑底 + 返回 IconButton + 主机名 +
-            // 帧率角标），返回按钮不再裸露贴顶（用户反馈：应与终端页返回按钮同高度，
-            // 全屏应有头部）。⚠️ 最后声明（最顶层）：视频面/错误态都是 fillMaxSize
-            // ---- OPPO Pad 风格：顶部零遮挡 + 右下角半透明悬浮胶囊 + 控制中心卡片 ----
-            val currentScale =
-                when (state.streamQuality) {
-                    0 -> "854:-2"
-                    1 -> "1280:-2"
-                    2 -> "1920:-2"
-                    else -> "native"
-                }
+            val config = state.pendingConfig ?: state.config
+            val strings = s.screen
+            if (notice != null) {
+                Text(
+                    notice.orEmpty(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .zIndex(110f)
+                            .padding(Spacing.Lg)
+                            .background(ScreenControlTokens.CloseBackground, RoundedCornerShape(Corners.Sm))
+                            .padding(Spacing.Md),
+                )
+            }
 
             if (controlCenterOpen) {
                 Box(
@@ -1186,12 +1213,14 @@ fun ScreenContent(
                         .align(Alignment.BottomEnd)
                         .zIndex(100f)
                         .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = 76.dp)
-                        .width(304.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .padding(horizontal = Spacing.Md)
+                        .padding(top = Spacing.Md, bottom = ScreenControlDimens.PanelBottom)
+                        .width(ScreenControlDimens.PanelWidth)
+                        .clip(RoundedCornerShape(ScreenControlDimens.PanelCorner))
                         .background(Color(0xFF222226).copy(alpha = 0.94f))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                        .padding(14.dp),
+                        .border(Sizes.BorderThin, Color.White.copy(alpha = 0.12f), RoundedCornerShape(ScreenControlDimens.PanelCorner))
+                        .verticalScroll(rememberScrollState())
+                        .padding(Spacing.Md),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
@@ -1233,105 +1262,102 @@ fun ScreenContent(
                         )
                     }
 
-                    Text(
-                        "快捷操作",
-                        color = Color.White.copy(alpha = 0.55f),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        ControlCenterTile(Icons.Filled.Upload, "发送文件", false) {
-                            controlCenterOpen = false
-                            desktopFilePicker()
+                    if (state.connected && state.videoReady) {
+                        Row(Modifier.fillMaxWidth()) {
+                            ControlCenterTile(
+                                if (state.controlMode) Icons.Filled.TouchApp else Icons.Filled.Visibility,
+                                if (state.controlMode) strings.controlActive else strings.viewOnly,
+                                state.controlMode,
+                            ) {
+                                state.controlMode = !state.controlMode
+                                keyboardOpen = false
+                                closeVirtualMouse()
+                            }
+                            if (state.controlMode) {
+                                ControlCenterTile(Icons.Filled.TouchApp, if (state.touchpadMode) strings.touchpad else strings.touch, state.touchpadMode) {
+                                    state.touchpadMode = !state.touchpadMode
+                                    closeVirtualMouse()
+                                    notice = if (state.touchpadMode) strings.touchpad else strings.touch
+                                }
+                            }
+                            ControlCenterTile(Icons.Filled.Hd, strings.sharp, config.sharp) {
+                                state.changeConfig?.invoke(config.copy(sharp = !config.sharp))
+                            }
+                            if (state.displayCount > 1) {
+                                ControlCenterTile(Icons.Filled.Monitor, "${strings.display} ${config.display}", config.display > 1) {
+                                    state.changeConfig?.invoke(config.copy(display = config.display % state.displayCount + 1))
+                                }
+                            }
                         }
-                        ControlCenterTile(Icons.Filled.Apps, "调度中心", false) {
-                            controlCenterOpen = false
-                            state.keySender?.invoke(ScreenControlPacket.KeyCode.UP, ScreenControlPacket.MOD_CONTROL, "")
-                        }
-                        ControlCenterTile(Icons.Filled.ContentPaste, "剪贴板", false) {
-                            screenScope.launch {
-                                val remote = state.clipboardPull?.invoke()
-                                if (!remote.isNullOrEmpty()) {
-                                    lastPushedClip = remote
-                                    clipboard.setText(
-                                        androidx.compose.ui.text
-                                            .AnnotatedString(remote),
-                                    )
-                                } else {
-                                    val local = clipboard.getText()?.text.orEmpty()
-                                    if (local.isNotEmpty()) {
-                                        lastPushedClip = local
-                                        state.clipboardPush?.invoke(local)
+                        if (state.controlMode) {
+                            Row(Modifier.fillMaxWidth()) {
+                                ControlCenterTile(Icons.Filled.ContentPaste, strings.clipSend, false) {
+                                    val text = clipboard.getText()?.text.orEmpty()
+                                    screenScope.launch {
+                                        notice = if (text.isNotEmpty() && state.clipboardPush?.invoke(text) == true) strings.clipSent else strings.clipFailed
+                                    }
+                                }
+                                ControlCenterTile(Icons.Filled.FileDownload, strings.clipGet, false) {
+                                    screenScope.launch {
+                                        val remote = state.clipboardPull?.invoke()
+                                        if (!remote.isNullOrEmpty()) {
+                                            clipboard.setText(AnnotatedString(remote))
+                                            notice = strings.clipReceived
+                                        } else {
+                                            notice = strings.clipFailed
+                                        }
+                                    }
+                                }
+                                ControlCenterTile(Icons.Filled.Upload, strings.sendFile, false) {
+                                    controlCenterOpen = false
+                                    desktopFilePicker()
+                                }
+                            }
+                            if (state.macDesktop) {
+                                Row(Modifier.fillMaxWidth()) {
+                                    ControlCenterTile(Icons.Filled.Apps, strings.missionControl, false) {
+                                        controlCenterOpen = false
+                                        state.keySender?.invoke(ScreenControlPacket.KeyCode.UP, ScreenControlPacket.MOD_CONTROL, "")
+                                    }
+                                    ControlCenterTile(Icons.Filled.KeyboardCommandKey, strings.shortcuts, shortcutGridOpen) {
+                                        controlCenterOpen = false
+                                        closeVirtualMouse()
+                                        shortcutGridOpen = true
+                                        keyboardOpen = true
                                     }
                                 }
                             }
-                            controlCenterOpen = false
-                        }
-                        ControlCenterTile(Icons.Filled.Monitor, "屏幕 D${state.displayIndex}", state.displayIndex > 1) {
-                            state.displayIndex = if (state.displayIndex >= 3) 1 else state.displayIndex + 1
-                            onStreamConfigChange(state.streamFps, currentScale)
                         }
                     }
-
-                    Text(
-                        "远程设置",
-                        color = Color.White.copy(alpha = 0.55f),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ControlCenterTile(
-                            if (state.controlMode) Icons.Filled.TouchApp else Icons.Filled.Visibility,
-                            if (state.controlMode) "操作中" else "纯观看",
-                            state.controlMode,
+                    if (state.connected && state.videoReady) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            state.controlMode = !state.controlMode
+                            Text(
+                                strings.quality,
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            StreamQualitySwitcher(
+                                fps = config.fps,
+                                quality = config.quality,
+                                videoDims = state.player?.videoDims?.value,
+                                maxFps = state.decoderMaxFps,
+                                deliveredFps = state.fps,
+                                bitrateKbps = state.bitrateKbps,
+                                jitterMillis = state.jitterMillis,
+                                droppedPermille = state.droppedPermille,
+                                onSelect = { fps, quality ->
+                                    state.changeConfig?.invoke(config.copy(fps = fps, quality = quality))
+                                },
+                            )
                         }
-                        ControlCenterTile(Icons.Filled.Hd, "高锐度", state.sharpText) {
-                            state.sharpText = !state.sharpText
-                            onStreamConfigChange(state.streamFps, currentScale)
-                        }
-                        ControlCenterTile(Icons.Filled.Hd, "H.265", state.preferHevc) {
-                            state.preferHevc = !state.preferHevc
-                            onStreamConfigChange(state.streamFps, currentScale)
-                        }
-                        ControlCenterTile(Icons.Filled.KeyboardCommandKey, "快捷键", shortcutGridOpen) {
-                            controlCenterOpen = false
-                            closeVirtualMouse()
-                            shortcutGridOpen = true
-                            keyboardOpen = true
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "画质与帧率",
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        StreamQualitySwitcher(
-                            fps = state.streamFps,
-                            quality = state.streamQuality,
-                            videoDims = state.player?.videoDims?.value,
-                            maxFps = state.decoderMaxFps,
-                            deliveredFps = state.fps,
-                            bitrateKbps = state.bitrateKbps,
-                            jitterMillis = state.jitterMillis,
-                            droppedPermille = state.droppedPermille,
-                            onSelect = onStreamConfigChange,
-                            onFpsIndex = { state.streamFps = it },
-                            onQualityIndex = { state.streamQuality = it },
-                        )
                     }
                 }
             }
 
-            // 右下角半透明悬浮胶囊：虚拟鼠标 / 键盘 / 触控板 / 更多
             if (!keyboardOpen) {
                 Row(
                     Modifier
@@ -1346,29 +1372,53 @@ fun ScreenContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CapsuleActionButton(Icons.Filled.Mouse, active = virtualMouseOpen) {
-                        controlCenterOpen = false
-                        if (virtualMouseOpen) {
+                    if (state.controlMode && state.connected && state.videoReady) {
+                        CapsuleActionButton(Icons.Filled.Mouse, strings.virtualMouse, virtualMouseOpen) {
+                            controlCenterOpen = false
+                            if (virtualMouseOpen) {
+                                closeVirtualMouse()
+                            } else {
+                                virtualMouseOpen = true
+                                rightControlAreaPx = 0f
+                            }
+                        }
+                        CapsuleActionButton(Icons.Filled.Keyboard, strings.keyboard, keyboardOpen) {
+                            controlCenterOpen = false
                             closeVirtualMouse()
-                        } else {
-                            state.controlMode = true
-                            virtualMouseOpen = true
-                            rightControlAreaPx = 0f
+                            shortcutGridOpen = false
+                            keyboardOpen = true
+                        }
+                    } else if (!state.controlMode && state.videoReady) {
+                        CapsuleActionButton(Icons.Filled.Visibility, strings.viewOnly, true) {
+                            controlCenterOpen = true
                         }
                     }
-                    CapsuleActionButton(Icons.Filled.Keyboard, active = keyboardOpen) {
-                        controlCenterOpen = false
-                        closeVirtualMouse()
-                        state.controlMode = true
-                        shortcutGridOpen = false
-                        keyboardOpen = true
+                    if (state.videoReady) {
+                        CapsuleActionButton(
+                            if (zoomScale > 1f) Icons.Filled.ZoomOut else Icons.Filled.ZoomIn,
+                            if (zoomScale > 1f) strings.fit else strings.zoom,
+                            zoomScale > 1f,
+                        ) {
+                            controlCenterOpen = false
+                            closeVirtualMouse()
+                            if (zoomScale > 1f) {
+                                panOffset = Offset.Zero
+                                zoomScale = 1f
+                            } else {
+                                val center =
+                                    if (state.touchpadMode && state.controlMode) {
+                                        cursorHotspot(ScreenPoint(state.cursorX, state.cursorY), screenFrame(state))
+                                    } else {
+                                        ScreenPoint(videoViewportSize.width / 2f, videoViewportSize.height / 2f)
+                                    }
+                                zoomScale = 2f
+                                val w = videoViewportSize.width.toFloat()
+                                val h = videoViewportSize.height.toFloat()
+                                panOffset = Offset((w / 2 - 2 * center.x).coerceIn(-w, 0f), (h / 2 - 2 * center.y).coerceIn(-h, 0f))
+                            }
+                        }
                     }
-                    CapsuleActionButton(Icons.Filled.TouchApp, active = state.touchpadMode) {
-                        controlCenterOpen = false
-                        state.controlMode = true
-                        state.touchpadMode = !state.touchpadMode
-                    }
-                    CapsuleActionButton(Icons.Filled.MoreVert, active = controlCenterOpen) {
+                    CapsuleActionButton(Icons.Filled.MoreVert, strings.more, controlCenterOpen) {
                         controlCenterOpen = !controlCenterOpen
                     }
                 }
@@ -1386,7 +1436,8 @@ fun ScreenContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(false to "系统键盘", true to "快捷键").forEach { (isGrid, label) ->
+                val inputTabs = if (state.macDesktop) listOf(false to s.screen.keyboard, true to s.screen.shortcuts) else listOf(false to s.screen.keyboard)
+                inputTabs.forEach { (isGrid, label) ->
                     val selected = shortcutGridOpen == isGrid
                     Text(
                         text = label,
@@ -1473,16 +1524,6 @@ fun ScreenContent(
         // 隐藏输入框常驻（只要处于操作模式即保留在组合树中并维持焦点）：
         // 平板插着外接物理键盘时，即使底部工具栏/软键盘收起也能直接打字（对齐 OPPO Pad）。
         if (state.controlMode) {
-            LaunchedEffect(state.controlMode, keyboardOpen, shortcutGridOpen) {
-                if (!shortcutGridOpen) {
-                    runCatching { keyFocus.requestFocus() }
-                    if (keyboardOpen) {
-                        keyboardController?.show()
-                    } else {
-                        keyboardController?.hide()
-                    }
-                }
-            }
             // 隐藏输入框：onValueChange 差异 → 文本/删除键。
             // IME 组合（中文拼音）期间不发送，上屏（组合结束）发最终文本
             Box(Modifier.fillMaxWidth().height(1.dp)) {
@@ -1497,6 +1538,7 @@ fun ScreenContent(
                     keyboardOptions =
                         KeyboardOptions(
                             autoCorrectEnabled = false,
+                            showKeyboardOnFocus = false,
                             imeAction = ImeAction.Go,
                         ),
                     singleLine = true,
@@ -1585,11 +1627,11 @@ fun ScreenContent(
                             },
                 )
             }
-            LaunchedEffect(keyboardOpen) {
-                if (keyboardOpen) {
+            LaunchedEffect(keyboardOpen, shortcutGridOpen) {
+                if (!shortcutGridOpen) runCatching { keyFocus.requestFocus() }
+                if (keyboardOpen && !shortcutGridOpen) {
                     // 焦点变更与输入连接建立是异步的，直接 requestFocus 常被忽略
                     // （终端页同款处理）：延迟一小拍再显式拉起键盘
-                    keyFocus.requestFocus()
                     delay(150)
                     keyboardController?.show()
                     // 等键盘完全展开后记录高度：Spacer 用固定值，
@@ -1598,6 +1640,9 @@ fun ScreenContent(
                     imeHeightFixed = imeInsets.getBottom(density)
                 } else {
                     imeHeightFixed = 0
+                    keyboardController?.hide()
+                    // A focus request can arrive after the first hide on Android.
+                    delay(150)
                     keyboardController?.hide()
                 }
             }
@@ -1729,10 +1774,7 @@ private fun StreamQualitySwitcher(
     bitrateKbps: Int,
     jitterMillis: Int,
     droppedPermille: Int,
-    onSelect: (Int, String) -> Unit,
-    /** 帧率本地立即更新（异步重建前 UI 先反馈——用户反馈：帧率菜单点了不生效）。 */
-    onFpsIndex: (Int) -> Unit,
-    onQualityIndex: (Int) -> Unit,
+    onSelect: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val s = LocalAppStrings.current
@@ -1799,15 +1841,13 @@ private fun StreamQualitySwitcher(
                     },
                     onClick = {
                         menuOpen = false
-                        // 本地立即更新 + 远端写配置重建（与画质菜单对称）
-                        onFpsIndex(f)
-                        onSelect(f, qualities[quality].first)
+                        onSelect(f, quality)
                     },
                 )
             }
             HorizontalDivider()
             // 画质组：超清保留更多远端细节，默认仍为标清以控制带宽与编码压力。
-            qualities.forEachIndexed { i, (scale, label) ->
+            qualities.forEachIndexed { i, (_, label) ->
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1821,9 +1861,7 @@ private fun StreamQualitySwitcher(
                         // 超清优先保证文字与细线：从 120fps 直接切超清时先降到
                         // 60fps。用户仍可随后手动选回 120fps（远端会提高码率）。
                         val selectedFps = fpsForQualitySelection(fps, i)
-                        onFpsIndex(selectedFps)
-                        onQualityIndex(i)
-                        onSelect(selectedFps, scale)
+                        onSelect(selectedFps, i)
                     },
                 )
             }
@@ -2391,28 +2429,29 @@ private fun mapPhysicalKeyToMacKeyCode(
 @Composable
 private fun CapsuleActionButton(
     icon: ImageVector,
+    label: String,
     active: Boolean,
     onClick: () -> Unit,
 ) {
     Box(
         Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+            .size(ScreenControlDimens.FloatingButton)
+            .clip(RoundedCornerShape(Corners.Full))
             .background(if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.1f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = label,
             tint = Color.White,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(ScreenControlDimens.FloatingIcon),
         )
     }
 }
 
 @Composable
-private fun ControlCenterTile(
+private fun RowScope.ControlCenterTile(
     icon: ImageVector,
     label: String,
     active: Boolean,
@@ -2422,8 +2461,8 @@ private fun ControlCenterTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier =
             Modifier
-                .width(64.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .weight(1f)
+                .clip(RoundedCornerShape(Corners.Md))
                 .clickable(onClick = onClick)
                 .padding(vertical = 4.dp),
     ) {

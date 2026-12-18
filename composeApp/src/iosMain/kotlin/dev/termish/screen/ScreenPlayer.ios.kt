@@ -108,6 +108,9 @@ actual class ScreenPlayer actual constructor(
         scheduleDrain()
     }
 
+    // Samples are displayed immediately. Timing is supplied by the remote encoder.
+    actual fun updateTargetFps(fps: Int) = Unit
+
     actual fun feed(data: ByteArray) {
         // TCP 读取运行在 IO dispatcher：在这里完成 Annex-B 扫描与 AVCC 复制，
         // 避免 60fps 大帧转换占用 UIKit 主线程。

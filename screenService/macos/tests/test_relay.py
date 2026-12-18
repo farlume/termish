@@ -93,7 +93,8 @@ class Power:
 g['Power']=Power
 """ % (str(self.script), str(self.root / "power"), str(self.root / "power"))
         if desktop:
-            loader += "g['Input']=type('DeniedInput',(),{'__init__':lambda self,*a:None,'status':lambda self:1,'release':lambda self:None})\n"
+            loader += "g['Input']=type('DeniedInput',(g['Input'],),{'__init__':lambda self,*a:m['Input'].__init__(self,True),'status':lambda self:1})\n"
+            loader += "g['active_displays']=lambda:[42,77]\n"
         loader += "m['main']()"
         args = [sys.executable, "-c", loader, "--config", str(self.config)]
         self.stderr = (self.root / "stderr").open("w")
@@ -206,6 +207,20 @@ class RelayTest(unittest.TestCase):
         self.assertTrue(f.frames(f.auth(status=1)))
         args = (f.root / "args").read_text().splitlines()
         self.assertEqual(["--capture-native", "30", "0", "24000000"], args)
+
+    def test_screen_selection_and_sharp_text_reload_in_place(self):
+        f = self.fixture(desktop=True)
+        self.native_helper(f, "exec '%s' \"$@\"\n" % f.encoder)
+        conn = f.auth(status=1)
+        before = f.frames(conn, 2)[-1]
+        (f.root / "quality").write_text("fps=60\nscale=1280:-2\ndisplay=2\nsharp_text=1\n")
+        packet(conn, control(extra=1))
+        eventually(lambda: (f.root / "runs").read_text().count("started") >= 2)
+        after = f.frames(conn, 4)[-1]
+        self.assertGreater(struct.unpack(">Q", after[4:12]), struct.unpack(">Q", before[4:12]))
+        self.assertEqual(["--capture-native", "60", "1280", "12600000", "77", "20"],
+                         (f.root / "args").read_text().splitlines())
+        self.assertEqual(["start"], (f.root / "power").read_text().splitlines())
 
     def test_denied_capture_reports_permission_once_and_releases_power(self):
         f = self.fixture(desktop=True)

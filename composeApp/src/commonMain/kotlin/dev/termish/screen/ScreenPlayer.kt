@@ -49,6 +49,8 @@ expect class ScreenPlayer(
     /** 喂入一个完整帧；平台播放器使用有界队列，消费慢时丢旧保新。 */
     fun feed(data: ByteArray)
 
+    fun updateTargetFps(fps: Int)
+
     /** 释放播放器与服务。 */
     fun stop()
 

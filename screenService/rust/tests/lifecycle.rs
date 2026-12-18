@@ -257,6 +257,15 @@ fn native_configuration_is_atomic_and_preserves_paths() {
 
 #[test]
 fn feedback_restarts_encoder_in_place_without_resetting_sequence() {
+    check_encoder_restart(false);
+}
+
+#[test]
+fn settings_reload_preserves_the_authenticated_socket() {
+    check_encoder_restart(true);
+}
+
+fn check_encoder_restart(reload: bool) {
     let Some(service) = Service::start() else {
         return;
     };
@@ -269,8 +278,15 @@ fn feedback_restarts_encoder_in_place_without_resetting_sequence() {
     feedback[4] = 1;
     feedback[5] = 1;
     feedback[20..24].copy_from_slice(&120u32.to_be_bytes());
-    packet(&mut owner, &feedback);
-    packet(&mut owner, &feedback);
+    if reload {
+        let mut settings = [0; 17];
+        settings[..5].copy_from_slice(b"THC1\x0d");
+        settings[16] = 1;
+        packet(&mut owner, &settings);
+    } else {
+        packet(&mut owner, &feedback);
+        packet(&mut owner, &feedback);
+    }
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         heartbeat(&mut owner);

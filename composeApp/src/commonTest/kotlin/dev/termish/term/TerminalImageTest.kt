@@ -45,8 +45,8 @@ class TerminalImageTest {
         assertEquals(1, buf.images.placementCount())
         assertTrue(responses.any { it.contains("i=7;OK") })
 
-        // Delete by id
-        emu.write("\u001b_Ga=d,d=i,i=7;\u001b\\".encodeToByteArray())
+        // Uppercase I deletes the upload as well as its placements.
+        emu.write("\u001b_Ga=d,d=I,i=7;\u001b\\".encodeToByteArray())
         assertEquals(0, buf.images.imageCount())
         assertEquals(0, buf.images.placementCount())
     }
@@ -95,5 +95,134 @@ class TerminalImageTest {
         assertEquals(0x4E.toByte(), data.bytes[2])
         assertEquals(0x47.toByte(), data.bytes[3])
         assertNull(buf.images.findPlacementAt(absRow = 5, col = 2))
+    }
+
+    @Test
+    fun scrollbackSurvivesScreenRepaintAndAlternateScreen() {
+        val b = TerminalBuffer(32, 6)
+        val e = TerminalEmulator(b)
+        e.write("\u001b]1337;File=inline=1;width=8;height=3:$sampleBase64\u0007".encodeToByteArray())
+        repeat(6) { b.newline() }
+        val image = assertNotNull(b.images.findPlacementAt(0, 0))
+        assertEquals(4, b.scrollbackSize())
+        b.enterAltScreen(true)
+        assertNull(b.images.findPlacementAt(0, 0))
+        e.write("\u001b[2J".encodeToByteArray())
+        b.leaveAltScreen()
+        e.write("\u001b[2J".encodeToByteArray())
+        assertEquals(image, b.images.findPlacementAt(2, 7))
+        e.write("\u001b[3J".encodeToByteArray())
+        assertEquals(0, b.images.placementCount())
+    }
+
+    @Test
+    fun limitedHistoryCropsTopRatherThanLosingTheRest() {
+        val b = TerminalBuffer(40, 6, maxScrollbackLines = 2)
+        val e = TerminalEmulator(b)
+        e.write("\u001b]1337;File=inline=1;width=4;height=4:$sampleBase64\u0007".encodeToByteArray())
+        b.scrollUp(3)
+        val cut = assertNotNull(b.images.findPlacementAt(0, 0))
+        assertEquals(1, cut.sourceRow)
+        assertEquals(3, cut.rows)
+        assertEquals(4, cut.sourceRows)
+        b.scrollUp(3)
+        assertEquals(0, b.images.imageCount())
+        assertEquals(0, b.images.placementCount())
+    }
+
+    @Test
+    fun kittyRepaintUsesUploadAfterDeleteOrClearAndSupportsPlacementIds() {
+        val b = TerminalBuffer(40, 12)
+        val e = TerminalEmulator(b)
+
+        fun send(data: String) = e.write("\u001b_G$data\u001b\\".encodeToByteArray())
+        send("a=T,i=20,p=1,C=1,c=6,r=3,f=100;$sampleBase64")
+        val id = assertNotNull(b.images.findPlacementAt(0, 0)).imageId
+        for (erase in listOf("a=d,d=a", "a=d,d=i,i=20", "a=d,d=i,i=20,p=1", "ED2")) {
+            if (erase == "ED2") e.write("\u001b[2J".encodeToByteArray()) else send(erase)
+            assertEquals(0, b.images.placementCount())
+            assertNotNull(b.images.getImage(id))
+            b.moveTo(3, 1)
+            send("a=p,i=20,p=1,C=1,c=6,r=3;")
+            assertEquals(id, b.images.findPlacementAt(3, 2)?.imageId)
+        }
+        b.moveTo(7, 1)
+        send("a=p,i=20,p=1,C=1,c=6,r=3;")
+        assertNull(b.images.findPlacementAt(3, 2))
+        assertEquals(id, b.images.findPlacementAt(8, 3)?.imageId)
+    }
+
+    @Test
+    fun imageTracksScrollRegionAndLineEdits() {
+        val b = TerminalBuffer(30, 10)
+        b.enterAltScreen(true)
+        b.setScrollRegion(1, 8)
+        b.moveTo(2, 0)
+        val e = TerminalEmulator(b)
+        e.write("\u001b]1337;File=inline=1;width=6;height=3:$sampleBase64\u0007".encodeToByteArray())
+        b.scrollUp(2)
+        val image = assertNotNull(b.images.findPlacementAt(1, 1))
+        assertEquals(1, image.sourceRow)
+        assertNull(b.images.findPlacementAt(0, 1))
+        assertNull(b.images.findPlacementAt(3, 1))
+        b.scrollDown(2)
+        b.moveTo(2, 0)
+        b.insertLines(1)
+        assertEquals(image.imageId, b.images.findPlacementAt(4, 1)?.imageId)
+        b.deleteLines(1)
+        assertEquals(image.imageId, b.images.findPlacementAt(3, 1)?.imageId)
+    }
+
+    @Test
+    fun scrollAtBottomRetainsIncomingImageWhenPreviousIsEvicted() {
+        val b = TerminalBuffer(30, 5, maxScrollbackLines = 0)
+        val e = TerminalEmulator(b)
+        val picture = "\u001b]1337;File=inline=1;width=6;height=3:$sampleBase64\u0007".encodeToByteArray()
+        e.write(picture)
+        e.write(picture)
+        val latest = assertNotNull(b.images.findPlacementAt(2, 1))
+        assertEquals(1, latest.absRow)
+        assertEquals(3, latest.rows)
+        assertEquals(2, b.images.placementCount())
+    }
+
+    @Test
+    fun moshSnapshotsRetainImagesWithoutSharingMutablePlacements() {
+        val b = TerminalBuffer(20, 5)
+        val e = TerminalEmulator(b)
+        e.write("\u001b]1337;File=inline=1;width=5;height=3:$sampleBase64\u0007".encodeToByteArray())
+        val fork = b.shallowFork()
+        val copy = b.deepCopy()
+        val id = assertNotNull(fork.images.findPlacementAt(1, 1)).imageId
+        assertNotNull(copy.images.getImage(id))
+        fork.images.clear()
+        assertNotNull(b.images.getImage(id))
+        val target = TerminalBuffer(20, 5, 1)
+        b.scrollUp(2)
+        assertTrue(target.copyContentFrom(b))
+        assertEquals(1, target.images.findPlacementAt(0, 0)?.sourceRow)
+        assertTrue(!target.copyContentFrom(b))
+        b.images.clear()
+        assertTrue(target.copyContentFrom(b))
+        assertEquals(0, target.images.placementCount())
+    }
+
+    @Test
+    fun paneRepaintWithKittyCropWithoutSemicolonKeepsOriginalUpload() {
+        val b = TerminalBuffer(40, 12)
+        val e = TerminalEmulator(b)
+
+        fun send(command: String) = e.write("\u001b_G$command\u001b\\".encodeToByteArray())
+        send("a=T,f=100,i=18,q=2,C=1,c=28,r=6;$sampleBase64")
+        val id = assertNotNull(b.images.findPlacementAt(0, 1)).imageId
+        send("a=d,d=a,q=2")
+        send("a=p,q=2,i=18,C=1,c=28,y=24,h=48,r=4")
+        val part = assertNotNull(b.images.findPlacementAt(0, 1))
+        assertEquals(ImageSourceRect(y = 24, height = 48), part.source)
+        assertEquals(id, part.imageId)
+        assertNull(b.images.findPlacementAt(4, 1))
+        send("a=d,d=a,q=2")
+        send("a=p,q=2,i=18,C=1,c=28,r=6")
+        assertEquals(ImageSourceRect(), b.images.findPlacementAt(5, 1)?.source)
     }
 }

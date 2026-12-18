@@ -47,6 +47,7 @@ static BOOL nal(const void *data, size_t length) {
 @property(nonatomic) dispatch_source_t timer;
 @property(nonatomic) uint64_t sequence;
 @property(nonatomic) int fps;
+@property(nonatomic) int gop;
 @property(atomic) BOOL encoded;
 @property(atomic) BOOL failed;
 - (BOOL)prepareWidth:(int)width height:(int)height bitrate:(int)bitrate;
@@ -110,7 +111,7 @@ static void compressed(void *context, void *source, OSStatus status,
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(bitrate));
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef)@(self.fps));
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(MAX(15, self.fps / 2)));
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(self.gop));
     if (VTCompressionSessionPrepareToEncodeFrames(session)) return NO;
     self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
     dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / self.fps, NSEC_PER_MSEC);
@@ -193,7 +194,7 @@ static CGDisplayStreamRef startCoreGraphics(CGDirectDisplayID display, int width
 
 // Invoked only as the relay's child after THA1 authentication. Exit 75 means
 // display/stream unavailable (retry); 77 means capture consent is missing.
-int termish_capture_main(int fps, int requestedWidth, int bitrate, bool diagnostic) {
+int termish_capture_main(int fps, int requestedWidth, int bitrate, bool diagnostic, uint32_t requestedDisplay, int gop) {
     @autoreleasepool {
         signal(SIGTERM, stopCapture); signal(SIGINT, stopCapture); signal(SIGPIPE, SIG_IGN);
         CGDirectDisplayID displays[16]; uint32_t count = 0;
@@ -201,7 +202,8 @@ int termish_capture_main(int fps, int requestedWidth, int bitrate, bool diagnost
         size_t sourceWidth = 320, sourceHeight = 180;
         if (!diagnostic) {
             if (CGGetActiveDisplayList(16, displays, &count) || !count) return 75;
-            display = CGMainDisplayID();
+            display = requestedDisplay ?: CGMainDisplayID();
+            if (requestedDisplay && !CGDisplayIsActive(display)) return 75;
             if (!CGDisplayIsActive(display)) display = displays[0];
             CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
             if (!mode) return 75;
@@ -211,7 +213,7 @@ int termish_capture_main(int fps, int requestedWidth, int bitrate, bool diagnost
         if (!sourceWidth || !sourceHeight) return 75;
         int width = (requestedWidth ? requestedWidth : (int)sourceWidth) & ~1;
         int height = MAX(2, (int)(width * (double)sourceHeight / sourceWidth) & ~1);
-        TermishEncoder *encoder = [TermishEncoder new]; encoder.fps = fps;
+        TermishEncoder *encoder = [TermishEncoder new]; encoder.fps = fps; encoder.gop = gop;
         if (![encoder prepareWidth:width height:height bitrate:bitrate]) return 70;
         __block id native = nil;
         __block BOOL sckFailed = NO;

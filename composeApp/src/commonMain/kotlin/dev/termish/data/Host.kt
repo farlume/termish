@@ -69,6 +69,8 @@ data class AppSettings(
     val terminalThemeIndex: Int = 0,
     val fontSize: Int = 14,
     val terminalFontSize: Int = 12,
+    /** 大窗口独立字号。旧设置未存此字段时继承非默认字号。 */
+    val terminalLargeFontSize: Int? = null,
     /** 头像字母/背景色：首次进入设置页随机生成后持久化，不再随切换变化。 */
     val avatarLetter: String = "",
     val avatarColorIndex: Int = -1,

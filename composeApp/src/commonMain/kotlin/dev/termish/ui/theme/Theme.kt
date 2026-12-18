@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import dev.termish.data.ThemeMode
 
 /** 终端配色主题（ARGB 打包 Long）。 */
@@ -23,7 +24,8 @@ data class TerminalTheme(
 
     fun cursor(): Color = Color(cursor)
 
-    fun selection(): Color = Color(selection)
+    // Keep text readable on dark terminal palettes whose selection shade is close to the background.
+    fun selection(): Color = lerp(Color(selection), Color(0x7358A6FF), 0.75f)
 
     fun ansi(i: Int): Color = Color(ansi[i])
 }

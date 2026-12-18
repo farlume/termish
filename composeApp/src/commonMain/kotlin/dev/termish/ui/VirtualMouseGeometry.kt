@@ -160,3 +160,15 @@ internal fun shouldDockVirtualMouseRight(
     controlWidth: Float,
     viewportWidth: Float,
 ): Boolean = anchorX + controlWidth >= viewportWidth
+
+/** Preserve the zoomed viewport until its trackpad cursor reaches the outer 10%. */
+internal fun followCursor(
+    pan: Float,
+    position: Float,
+    extent: Float,
+    zoom: Float,
+): Float {
+    if (extent <= 0f || zoom <= 1f) return 0f
+    val delta = position.coerceIn(extent * 0.1f, extent * 0.9f) - position
+    return (pan + delta).coerceIn(extent * (1f - zoom), 0f)
+}

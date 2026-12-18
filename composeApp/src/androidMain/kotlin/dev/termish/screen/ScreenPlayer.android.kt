@@ -71,6 +71,10 @@ actual class ScreenPlayer actual constructor(
         decoder.start()
     }
 
+    actual fun updateTargetFps(fps: Int) {
+        decoder.configuredFps = fps.coerceIn(1, 120)
+    }
+
     actual fun feed(data: ByteArray) {
         decoder.feedFrame(data)
     }
@@ -107,8 +111,8 @@ class ScreenDecoder(
     }
 
     private val queue = LinkedBlockingQueue<ByteArray>(QUEUE_CAPACITY)
-    private val configuredFps = targetFps.coerceIn(1, 120)
-    private val ptsStepUs = 1_000_000L / configuredFps
+
+    @Volatile var configuredFps = targetFps.coerceIn(1, 120)
     private val receivedFrames = AtomicLong()
     private val renderedFrames = AtomicLong()
     private val droppedFrames = AtomicLong()
@@ -204,6 +208,7 @@ class ScreenDecoder(
     private fun decodeLoop() {
         var codec: MediaCodec? = null
         var lastDims: Pair<Int, Int>? = null
+        var codecFps = configuredFps
         // 当前 codec 绑定的输出 surface（引用比较：小窗↔全屏切换时变化）
         var boundSurface: Surface? = null
         // 最近一次参数集缓存：换面重建时用缓存 CSD 立即 configure，不依赖远端
@@ -281,6 +286,7 @@ class ScreenDecoder(
                 candidate.start()
                 codec = candidate
                 lastDims = dims
+                codecFps = configuredFps
                 fed = 0
                 TermLog.i("screen") {
                     "decoder configured ${dims?.first}x${dims?.second} " +
@@ -349,7 +355,7 @@ class ScreenDecoder(
                         cachedSps = ps.sps
                         cachedPps = ps.pps
                         cachedDims = dims
-                        if (codec != null && dims != null && dims != lastDims) {
+                        if (codec != null && dims != null && (dims != lastDims || codecFps != configuredFps)) {
                             TermLog.i("screen") { "SPS 变化 $lastDims → $dims，重配解码器" }
                             releaseCodec()
                         }
@@ -428,7 +434,7 @@ class ScreenDecoder(
                     buf.clear()
                     buf.put(frame)
                     c.queueInputBuffer(idx, 0, frame.size, pts, 0)
-                    pts += ptsStepUs
+                    pts += 1_000_000L / configuredFps
                 } else {
                     c.queueInputBuffer(idx, 0, 0, pts, 0)
                 }

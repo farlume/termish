@@ -9,23 +9,32 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -42,25 +51,21 @@ import dev.termish.term.DEFAULT_CURSOR
 import dev.termish.term.DEFAULT_FG
 import dev.termish.term.TerminalBuffer
 import dev.termish.term.TerminalCell
+import dev.termish.term.TerminalImageData
 import dev.termish.term.TerminalLine
 import dev.termish.term.TerminalLinkDetector
 import dev.termish.term.TerminalPalette
 import dev.termish.term.TerminalSearch
 import dev.termish.term.TerminalSearchMatch
 import dev.termish.term.TerminalTapTarget
+import dev.termish.ui.theme.Sizes
 import dev.termish.ui.theme.TerminalTheme
 import dev.termish.util.LocalTerminalFont
 import dev.termish.util.cjkFontFamily
 import dev.termish.util.decodeImage
 import dev.termish.util.monospaceFontFamily
-import kotlin.math.pow
-import kotlin.time.TimeSource
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlin.math.abs
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // 基础 16 色值 → ANSI 索引的预计算映射（替代每帧线性 indexOf）
@@ -220,11 +225,6 @@ private class WideGlyphCache(
     }
 }
 
-private const val MAX_WHEEL_NOTCHES_PER_EVENT = 6
-private const val MAX_INERTIA_VELOCITY_PX_S = 3600f
-private const val MAX_INERTIA_DURATION_MS = 550L
-private const val MAX_INERTIA_NOTCHES = 24
-
 internal fun encodeMouseEvent(
     btn: Int,
     col: Int,
@@ -322,28 +322,30 @@ fun TerminalView(
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer(cacheSize = 2048)
+    val density = LocalDensity.current
 
-    var scrollOffset by remember { mutableStateOf(0) }
-    val decodedImages = remember(controller) { mutableMapOf<Long, ImageBitmap?>() }
+    val scroll = remember(controller) { TerminalScroll() }
+    val currentLargeWindow by rememberUpdatedState(isLargeTerminalWindow())
+    val decodedImages = remember(controller) { mutableMapOf<TerminalImageData, ImageBitmap?>() }
+    val currentOnCopy by rememberUpdatedState(onCopy)
+    val haptic = LocalHapticFeedback.current
     val currentOnOpenPath by rememberUpdatedState(onOpenPath)
     val currentOnOpenImage by rememberUpdatedState(onOpenImage)
     LaunchedEffect(searchScrollSeq) {
         val targetRow = searchScrollRow
         if (searchScrollSeq > 0 && targetRow != null) {
-            scrollOffset = TerminalSearch.scrollOffsetForRow(controller.buffer, targetRow)
+            scroll.moveTo(
+                TerminalSearch.scrollOffsetForRow(controller.buffer, targetRow).toFloat(),
+                controller.buffer.scrollbackSize(),
+            )
         }
     }
-    // 滚动小数累加器（按行换算）
-    var scrollAccum by remember { mutableFloatStateOf(0f) }
+    // DECSET 1007 sends discrete arrow keys, independent of local scrollback.
+    var keyScrollPx by remember(controller) { mutableFloatStateOf(0f) }
     // 首次量到有效画布尺寸后置位（用真实行列建连）
     var readySent by remember { mutableStateOf(false) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    // 惯性滚轮动画作用域：rememberCoroutineScope 在部分平台上调度不保证立即执行，
-    // 这里用显式 Main 作用域 + 组合销毁时取消
-    val inertiaScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    DisposableEffect(Unit) {
-        onDispose { inertiaScope.cancel() }
-    }
+    val wheelScope = rememberCoroutineScope()
 
     val terminalFont = LocalTerminalFont.current
     val fontFamily = monospaceFontFamily()
@@ -352,7 +354,7 @@ fun TerminalView(
     // 注意：不能用 fontFamily 做键——monospaceFontFamily() 每次组合都返回新实例，
     // 用它做键会导致这里和下面的 sample/缓存 每帧重算或失效。统一用 terminalFont 枚举做键。
     val effectiveFontSizeSp =
-        remember(canvasSize.width, targetCols, fontSizeSp, terminalFont) {
+        remember(canvasSize.width, targetCols, fontSizeSp, terminalFont, density) {
             if (targetCols > 0 && canvasSize.width > 0) {
                 val ref = textMeasurer.measure("0".repeat(16), TextStyle(fontFamily = fontFamily, fontSize = 12.sp))
                 val refCellW = ref.size.width.toFloat() / 16f
@@ -386,7 +388,7 @@ fun TerminalView(
     // 格宽仍按 JetBrains Mono 度量，宽字符天然占 2 格。
     val wideStyle = remember(effectiveFontSizeSp, terminalFont) { style.copy(fontFamily = cjkFont) }
     // 用较长采样串测单格宽度：避免小字号下单字符宽度像素取整带来的累积误差
-    val sample = remember(effectiveFontSizeSp, terminalFont) { textMeasurer.measure("0".repeat(16), style) }
+    val sample = remember(effectiveFontSizeSp, terminalFont, density) { textMeasurer.measure("0".repeat(16), style) }
     val cellW = (sample.size.width.toFloat() / 16f).coerceAtLeast(1f)
     val cellH = (sample.size.height.toFloat() * 1.2f).coerceAtLeast(1f)
     val textTop = (cellH - sample.size.height) / 2f
@@ -419,8 +421,9 @@ fun TerminalView(
 
     // 行级文本渲染缓存：键 (identity, version) 已随 COW/增量拷贝保证「内容变则
     // version 变」；字号/字体/主题变化时 remember 重建整体失效。
-    val lineTextCache = remember(effectiveFontSizeSp, terminalFont, theme) { LineTextCache() }
-    val wideGlyphCache = remember(effectiveFontSizeSp, terminalFont) { WideGlyphCache() }
+    val lineTextCache = remember(effectiveFontSizeSp, terminalFont, theme, density) { LineTextCache() }
+    val redrawnLines = remember(lineTextCache) { RedrawnLineCache<LineText>() }
+    val wideGlyphCache = remember(effectiveFontSizeSp, terminalFont, density) { WideGlyphCache() }
 
     fun measureWideGlyph(
         codePoint: Int,
@@ -524,7 +527,7 @@ fun TerminalView(
 
     fun pointerCell(pos: Offset): Pair<Int, Int> =
         ((pos.x / currentCellW).toInt().coerceIn(0, buffer.cols - 1)) to
-            ((pos.y / currentCellH).toInt().coerceIn(0, buffer.rows - 1))
+            scroll.rowAt(pos.y, currentCellH, buffer.rows, buffer.scrollbackSize())
 
     // 内容不足一屏时的填充空行：共享同一实例（只读），保证行缓存键稳定，
     // 避免每帧新建实例产生的缓存垃圾
@@ -532,7 +535,7 @@ fun TerminalView(
 
     // 尺寸或字号变化时重新计算行列并同步 PTY；sizeStable=false（上游布局
     // 未定，画布尺寸还是中间值）时全部跳过——稳定后 effect 重跑一次到位
-    LaunchedEffect(canvasSize, effectiveFontSizeSp, sizeStable) {
+    LaunchedEffect(canvasSize, cellW, cellH, sizeStable) {
         if (!sizeStable || canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
         val cols = (canvasSize.width / cellW).toInt().coerceAtLeast(1)
         val rows = (canvasSize.height / cellH).toInt().coerceAtLeast(1)
@@ -553,11 +556,11 @@ fun TerminalView(
                 @Suppress("UNUSED_VARIABLE")
                 val redraw = controller.frame
                 val panUp =
-                    if (!keyboardVisible || scrollOffset != 0 || size.height <= 0 || coveredBottomPx <= 0f) {
+                    if (!keyboardVisible || scroll.rowsAboveLive != 0 || size.height <= 0 || coveredBottomPx <= 0f) {
                         0f
                     } else {
                         val cursorBottomY =
-                            (buffer.absCursorRow() - currentStartAbs(buffer, scrollOffset) + 1) * cellH
+                            (buffer.absCursorRow() - currentStartAbs(buffer, scroll.rowsAboveLive) + 1) * cellH
                         val visibleBottomY = size.height - coveredBottomPx
                         if (cursorBottomY > visibleBottomY) {
                             (cursorBottomY - visibleBottomY).coerceAtMost(size.height)
@@ -569,24 +572,90 @@ fun TerminalView(
             }.onSizeChanged { size ->
                 canvasSize = size
             }
-            // 触摸 → 鼠标事件：TUI 开启上报（1000/1002/1003）时接管手势，
-            // 否则不消费事件，保持聚焦键盘/选择/滚动回看的默认行为。
-            // 手势语义（鼠标模式下唯一事件源，scrollable 同步让位）：
-            //   - 轻点 → 左键按下/释放（释放用按下格，避免手指抖动被 herdr 的 1 格拖拽阈值判成拖拽）
-            //   - 单指纵向拖拽 → 滚轮（手指下滑=回看=滚轮上 64，上滑=向下=65），落点跟随手指
-            //   - 单指横向拖拽 / 双指拖拽 → 鼠标拖拽 motion（1002/1003，选字、拖分割线、pane 内拖拽）
-            .pointerInput(Unit) {
+            // Defer mouse down until the gesture is known. A sustained touch
+            // selects locally even when the TUI has enabled mouse reporting.
+            .pointerInput(controller) {
                 // 纵向滚轮手势的惯性：手指抬起后按速度持续发衰减滚轮，直到停下
-                var inertiaJob: Job? = null
+                var wheelJob: Job? = null
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     // 手指落下即停惯性。必须在 awaitFirstDown 之后：awaitEachGesture
                     // 在上个手势块返回后立即重入本块（循环里先调 block 再等 all-up），
                     // 若先 cancel，刚启动的惯性会在同一帧被掐死（拖多少是多少）。
-                    inertiaJob?.cancel()
-                    if (buffer.mouseTracking <= 0) return@awaitEachGesture
-                    down.consume()
+                    wheelJob?.cancel()
+                    val mouseTracking = buffer.mouseTracking > 0
+                    if (mouseTracking) {
+                        down.consume()
+                        if (scroll.rowsAboveLive != 0 && buffer.scrollbackSize() == 0) scroll.moveTo(0f, 0)
+                    }
                     val downId = down.id
+                    val selection = controller.selection
+                    if (selection.isActive) {
+                        selection.clear()
+                        controller.frame++
+                    }
+                    var pendingEvent: PointerEvent? = null
+                    if (down.type == PointerType.Touch) {
+                        // Observe before scrollable and tap detection. Do not consume
+                        // normal taps or swipes. Deliver the first move/up to the TUI below.
+                        val first =
+                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                var next = awaitPointerEvent(PointerEventPass.Initial)
+                                while (next.changes.size == 1) {
+                                    val finger = next.changes.first()
+                                    if (!finger.pressed ||
+                                        finger.id != downId ||
+                                        (finger.position - down.position).getDistance() > viewConfiguration.touchSlop
+                                    ) {
+                                        break
+                                    }
+                                    next = awaitPointerEvent(PointerEventPass.Initial)
+                                }
+                                next
+                            }
+                        if (first == null) {
+                            val startAbs = currentStartAbs(buffer, scroll.rowsAboveLive)
+                            val (anchorCol, anchorRow) = pointerCell(down.position)
+                            val origin = startAbs + anchorRow
+                            val originalScreen = buffer.altScreen
+                            selection.start(origin, anchorCol)
+                            selection.extend(origin, buffer.cols - 1)
+                            controller.frame++
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            var dragging = false
+                            var completed = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.singleOrNull { it.id == downId } ?: break
+                                    event.changes.forEach { it.consume() }
+                                    if (event.changes.size != 1 || originalScreen != buffer.altScreen) break
+                                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragging = true
+                                    if (dragging) {
+                                        val (x, y) = pointerCell(change.position)
+                                        selection.extend(startAbs + y, x)
+                                        controller.frame++
+                                    }
+                                    if (!change.pressed) {
+                                        val text = selection.selectedText()
+                                        if (text.isNotBlank()) {
+                                            currentOnCopy(text)
+                                            completed = true
+                                        }
+                                        break
+                                    }
+                                }
+                            } finally {
+                                if (!completed) {
+                                    selection.clear()
+                                    controller.frame++
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+                        pendingEvent = first
+                    }
+                    if (!mouseTracking) return@awaitEachGesture
                     val downCell = pointerCell(down.position)
                     var (col, row) = downCell
                     // 手势方向（null=尚未判定）：按整体位移主导方向决定语义并锁定，
@@ -610,7 +679,29 @@ fun TerminalView(
                             sendMouseEvent(0, downCell.first, downCell.second, release = false)
                         }
                     }
-                    var scrollAccumY = 0f
+                    val stepPx = if (currentLargeWindow) minOf(currentCellH, Sizes.TabletWheelStep.toPx()) else currentCellH
+                    val wheel = TerminalWheel(stepPx)
+                    var target = downCell
+                    val originalScreen = buffer.altScreen
+
+                    fun scheduleWheel() {
+                        if (wheelJob?.isActive == true || (!wheel.ready && !wheel.moving)) return
+                        wheelJob =
+                            wheelScope.launch {
+                                var previous = 0L
+                                while (wheel.ready || wheel.moving) {
+                                    val now = withFrameNanos { it }
+                                    if (buffer.mouseTracking == 0 || originalScreen != buffer.altScreen) break
+                                    if (previous != 0L) wheel.advance((now - previous) / 1_000_000_000f)
+                                    previous = now
+                                    val ticks = wheel.drain()
+                                    if (ticks != 0) {
+                                        // Row 0 is Herdr's tab strip. Never spin over it.
+                                        sendMouseWheelBatch(if (ticks > 0) 64 else 65, target.first, maxOf(target.second, 1), abs(ticks))
+                                    }
+                                }
+                            }
+                    }
                     var prevX = down.position.x
                     var prevY = down.position.y
                     var lastPos = down.position
@@ -619,7 +710,8 @@ fun TerminalView(
                     var movedCell = false
                     var multiTouch = false
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = pendingEvent ?: awaitPointerEvent()
+                        pendingEvent = null
                         // 第二根手指参与 → 切换为鼠标拖拽语义
                         if (event.changes.count { it.pressed } > 1) multiTouch = true
                         val change = event.changes.firstOrNull { it.id == downId }
@@ -648,7 +740,7 @@ fun TerminalView(
                                 // 纵向滚轮手势：按手指抬起速度补惯性滚轮（基于真实流逝时间衰减，
                                 // 并限制初速度、总时长与总档位，避免大屏掉帧时无限雪崩发包）
                                 val velocityY =
-                                    if (recent.size >= 2) {
+                                    if (recent.size >= 2 && change.uptimeMillis - recent.last().first < 80L) {
                                         val newest = recent.last()
                                         val oldest = recent.first()
                                         val dtMs = (newest.first - oldest.first).coerceAtLeast(16L)
@@ -656,44 +748,8 @@ fun TerminalView(
                                     } else {
                                         0f
                                     }
-                                if (kotlin.math.abs(velocityY) >= 150f) {
-                                    val btn = if (velocityY > 0f) 64 else 65
-                                    val (wc, wr) = pointerCell(lastPos)
-                                    val wheelRow = maxOf(wr, 1)
-                                    val startV = kotlin.math.abs(velocityY).coerceAtMost(MAX_INERTIA_VELOCITY_PX_S)
-                                    inertiaJob?.cancel()
-                                    inertiaJob =
-                                        inertiaScope.launch {
-                                            var vel = startV
-                                            var accum = 0f
-                                            var totalSent = 0
-                                            val startMark = TimeSource.Monotonic.markNow()
-                                            var lastMark = startMark
-                                            while (
-                                                vel > 50f &&
-                                                buffer.mouseTracking > 0 &&
-                                                totalSent < MAX_INERTIA_NOTCHES &&
-                                                startMark.elapsedNow().inWholeMilliseconds < MAX_INERTIA_DURATION_MS
-                                            ) {
-                                                delay(16)
-                                                val nowMark = TimeSource.Monotonic.markNow()
-                                                val dtMs = (nowMark - lastMark).inWholeMilliseconds.coerceIn(8L, 64L)
-                                                lastMark = nowMark
-                                                accum += vel * dtMs / 1000f
-                                                val rawNotches = (accum / currentCellH).toInt()
-                                                if (rawNotches != 0) {
-                                                    val remaining = MAX_INERTIA_NOTCHES - totalSent
-                                                    val toSend = rawNotches.coerceAtMost(MAX_WHEEL_NOTCHES_PER_EVENT).coerceAtMost(remaining)
-                                                    if (toSend > 0) {
-                                                        sendMouseWheelBatch(btn, wc, wheelRow, toSend)
-                                                        totalSent += toSend
-                                                    }
-                                                    accum -= rawNotches * currentCellH
-                                                }
-                                                vel *= 0.94f.pow(dtMs / 16f)
-                                            }
-                                        }
-                                }
+                                wheel.fling(velocityY)
+                                scheduleWheel()
                             }
                             break
                         }
@@ -713,12 +769,12 @@ fun TerminalView(
                         }
                         totalDx += dx
                         totalDy += dy
-                        // 位移超过一格后判定方向并锁定（横向抖动不改变纵向手势）
+                        // 位移超过阈值后判定方向并锁定（横向抖动不改变纵向手势）
                         if (vertical == null &&
                             !multiTouch &&
-                            (kotlin.math.abs(totalDx) >= currentCellW || kotlin.math.abs(totalDy) >= currentCellH)
+                            (abs(totalDx) >= currentCellW || abs(totalDy) >= stepPx)
                         ) {
-                            vertical = kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)
+                            vertical = abs(totalDy) >= abs(totalDx)
                         }
                         val (nc, nr) = pointerCell(change.position)
                         if (nc != col || nr != row) {
@@ -733,24 +789,12 @@ fun TerminalView(
                                 sentMotion = true
                             }
                         }
-                        // 单指纵向位移 → 滚轮（每 cellH 一档，同帧合并为单次 SSH 写包并限流），落点跟随手指当前位置
-                        if (!multiTouch) {
-                            scrollAccumY += dy
-                            if (vertical == true) {
-                                val rawNotches = (scrollAccumY / currentCellH).toInt()
-                                if (rawNotches != 0) {
-                                    val clamped = rawNotches.coerceIn(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT)
-                                    val btn = if (clamped > 0) 64 else 65
-                                    val (wc, wr) = pointerCell(change.position)
-                                    // 快速上滑到顶部时，最后一批滚轮会落在第 0 行——桌面布局下那是
-                                    // herdr 的 tab 栏，每个滚轮都会切一次 tab（表现为松手后疯狂切 tab）。
-                                    // 滚轮钳制到第 1 行起：pane 区完全可滚，chrome 永不接收滚轮；
-                                    // 点击切 tab 走 Down/Up 路径，不受影响。
-                                    val wheelRow = maxOf(wr, 1)
-                                    sendMouseWheelBatch(btn, wc, wheelRow, kotlin.math.abs(clamped))
-                                    scrollAccumY -= rawNotches * currentCellH
-                                    sentWheel = true
-                                }
+                        if (!multiTouch && vertical != false) {
+                            wheel.drag(dy)
+                            if (vertical == true && wheel.ready) {
+                                target = nc to nr
+                                scheduleWheel()
+                                sentWheel = true
                             }
                         }
                     }
@@ -760,10 +804,8 @@ fun TerminalView(
                     onTap = tap@{ pos ->
                         // TUI 鼠标模式：点击事件由上面的鼠标 handler 全权上报，本地不拦截
                         if (buffer.mouseTracking > 0) return@tap
-                        val startAbsNow = currentStartAbs(buffer, scrollOffset)
-                        val col = (pos.x / currentCellW).toInt().coerceIn(0, buffer.cols - 1)
-                        val row = (pos.y / currentCellH).toInt().coerceIn(0, buffer.rows - 1)
-                        val absRow = startAbsNow + row
+                        val (col, row) = pointerCell(pos)
+                        val absRow = currentStartAbs(buffer, scroll.rowsAboveLive) + row
                         var opened = false
                         if (absRow in 0 until buffer.totalLines()) {
                             val imgPlacement = buffer.images.findPlacementAt(absRow, col)
@@ -815,10 +857,8 @@ fun TerminalView(
                         // 本地双击选词会与远端选区冲突，且长按/慢滑误触会整行复制
                         if (buffer.mouseTracking > 0) return@tap
                         // 双击选词并复制
-                        val startAbsNow = currentStartAbs(buffer, scrollOffset)
-                        val col = (pos.x / currentCellW).toInt().coerceIn(0, buffer.cols - 1)
-                        val row = (pos.y / currentCellH).toInt().coerceIn(0, buffer.rows - 1)
-                        val absRow = startAbsNow + row
+                        val (col, row) = pointerCell(pos)
+                        val absRow = currentStartAbs(buffer, scroll.rowsAboveLive) + row
                         if (absRow < buffer.totalLines()) {
                             val line = buffer.absLine(absRow)
 
@@ -836,22 +876,11 @@ fun TerminalView(
                                 controller.selection.start(absRow, s)
                                 controller.selection.extend(absRow, e)
                                 val text = controller.selection.selectedText()
-                                if (text.isNotEmpty()) onCopy(text)
+                                if (text.isNotEmpty()) {
+                                    controller.frame++
+                                    currentOnCopy(text)
+                                }
                             }
-                        }
-                    },
-                    onLongPress = longPress@{ pos ->
-                        // 同上：鼠标模式下本地长按选词禁用（用户长按后滑动会误触整行复制）
-                        if (buffer.mouseTracking > 0) return@longPress
-                        val startAbsNow = currentStartAbs(buffer, scrollOffset)
-                        val col = (pos.x / currentCellW).toInt().coerceIn(0, buffer.cols - 1)
-                        val row = (pos.y / currentCellH).toInt().coerceIn(0, buffer.rows - 1)
-                        val absRow = startAbsNow + row
-                        controller.selection.start(absRow, col)
-                        controller.selection.extend(absRow, buffer.cols - 1)
-                        val text = controller.selection.selectedText()
-                        if (text.isNotEmpty()) {
-                            onCopy(text)
                         }
                     },
                 )
@@ -868,24 +897,18 @@ fun TerminalView(
                         // DECSET 1007 alternate scroll：备用屏里没有回看可滚，
                         // 滚动手势转成方向键交给远端全屏程序（less/vim 等）
                         if (buffer.altScreen && buffer.alternateScroll) {
-                            scrollAccum += delta
-                            val rows = (scrollAccum / cellH).toInt()
+                            keyScrollPx += delta
+                            val rows = (keyScrollPx / cellH).toInt()
                             if (rows != 0) {
                                 val key = if (rows > 0) "\u001b[B" else "\u001b[A"
                                 repeat(kotlin.math.abs(rows)) {
                                     controller.sendBytes(key.encodeToByteArray())
                                 }
-                                scrollAccum -= rows * cellH
+                                keyScrollPx -= rows * cellH
                             }
                             return@rememberScrollableState delta
                         }
-                        scrollAccum += delta
-                        val rows = (scrollAccum / cellH).toInt()
-                        if (rows != 0) {
-                            scrollOffset = (scrollOffset + rows).coerceIn(0, buffer.scrollbackSize())
-                            scrollAccum -= rows * cellH
-                        }
-                        delta
+                        scroll.scrollBy(delta, cellH, buffer.scrollbackSize())
                     },
             )
             // 滚动条拖动：仅右边缘命中时消费事件，其余交给 scrollable。
@@ -904,13 +927,34 @@ fun TerminalView(
                                 val total = buffer.totalLines().toFloat()
                                 val trackH = h.toFloat()
                                 val thumbH = (buffer.rows / total * trackH).coerceAtLeast(24f)
-                                val ratio = (change.position.y / (trackH - thumbH)).coerceIn(0f, 1f)
-                                scrollOffset = (ratio * sb).toInt().coerceIn(0, sb)
+                                val track = (trackH - thumbH).coerceAtLeast(1f)
+                                val ratio = ((change.position.y - thumbH / 2f) / track).coerceIn(0f, 1f)
+                                scroll.moveTo((1f - ratio) * sb, sb)
                             }
                             change.consume()
                         }
                     }
                 }
+            }.drawWithContent {
+                @Suppress("UNUSED_VARIABLE")
+                val redraw = controller.frame
+                // The cached layer includes one extra row. Clip it at the fixed grid edges.
+                clipRect(bottom = minOf(size.height, buffer.rows * cellH)) {
+                    this@drawWithContent.drawContent()
+                }
+                val history = buffer.scrollbackSize()
+                if (history > 0) {
+                    val trackH = (size.height - 4f).coerceAtLeast(1f)
+                    val thumbH = (buffer.rows.toFloat() / buffer.totalLines() * trackH).coerceIn(minOf(24f, trackH), trackH)
+                    val thumbY = (1f - scroll.position(history) / history) * (trackH - thumbH)
+                    val barX = size.width - 10f
+                    drawRect(theme.foreground().copy(alpha = 0.12f), Offset(barX, 2f), Size(6f, trackH))
+                    drawRect(theme.foreground().copy(alpha = 0.45f), Offset(barX, 2f + thumbY), Size(6f, thumbH))
+                }
+            }.graphicsLayer {
+                @Suppress("UNUSED_VARIABLE")
+                val redraw = controller.frame
+                translationY = -scroll.clippedPx(cellH, buffer.scrollbackSize())
             },
     ) {
         // 观察重绘序号触发 redraw（否则 Compose 会因 draw 内容未变而跳过重绘）
@@ -919,15 +963,16 @@ fun TerminalView(
 
         // 每次绘制都基于最新 buffer/滚动位置计算可视区
         val scrollback = buffer.scrollbackSize()
-        val offset = scrollOffset.coerceIn(0, scrollback)
+        val offset = scroll.rowsAboveLive.coerceIn(0, scrollback)
         val totalLines = buffer.totalLines()
         val startAbs = (totalLines - buffer.rows - offset).coerceAtLeast(0)
 
         // 背景（alpha 恒为 1，仅用于消费 redraw 以建立重绘观察）
         drawRect(theme.background().copy(alpha = if (redraw >= 0L) 1f else 1f))
 
-        val lines = ArrayList<TerminalLine>(buffer.rows)
-        for (r in 0 until buffer.rows) {
+        val visibleRows = if (offset > 0) buffer.rows + 1 else buffer.rows
+        val lines = ArrayList<TerminalLine>(visibleRows)
+        for (r in 0 until visibleRows) {
             val abs = startAbs + r
             lines.add(if (abs < totalLines) buffer.absLine(abs) else emptyLine)
         }
@@ -939,7 +984,7 @@ fun TerminalView(
             topLeft: Offset,
             textStyle: TextStyle,
         ) {
-            if (topLeft.x < 0f || topLeft.y < 0f || topLeft.x >= size.width || topLeft.y >= size.height) return
+            if (topLeft.x < 0f || topLeft.y < 0f || topLeft.x >= size.width || topLeft.y >= visibleRows * cellH) return
             drawText(textMeasurer = textMeasurer, text = text, topLeft = topLeft, style = textStyle)
         }
 
@@ -948,7 +993,7 @@ fun TerminalView(
             run: CachedTextRun,
             topLeft: Offset,
         ) {
-            if (topLeft.x < 0f || topLeft.y < 0f || topLeft.x >= size.width || topLeft.y >= size.height) return
+            if (topLeft.x < 0f || topLeft.y < 0f || topLeft.x >= size.width || topLeft.y >= visibleRows * cellH) return
             drawText(textLayoutResult = run.layout, topLeft = topLeft)
         }
 
@@ -980,8 +1025,11 @@ fun TerminalView(
             val line = lines[r]
             val y = r * cellH
             val lineText =
-                lineTextCache.get(line)
-                    ?: measureLineText(line).also { lineTextCache.put(line, it) }
+                lineTextCache.get(line) ?: run {
+                    val measured = if (buffer.mouseTracking > 0) redrawnLines.getOrMeasure(line, ::measureLineText) else measureLineText(line)
+                    lineTextCache.put(line, measured)
+                    measured
+                }
             for (run in lineText.runs) {
                 drawLayoutInBounds(run, Offset(run.x, y + textTop))
             }
@@ -1040,7 +1088,7 @@ fun TerminalView(
 
         // 搜索命中高亮
         if (searchMatches.isNotEmpty()) {
-            val endAbs = startAbs + buffer.rows
+            val endAbs = startAbs + visibleRows
             searchMatches.forEachIndexed { idx, match ->
                 if (match.absRow in startAbs until endAbs) {
                     val r = match.absRow - startAbs
@@ -1060,60 +1108,51 @@ fun TerminalView(
         }
 
         // 内联图片（iTerm2 OSC 1337 / Kitty Graphics APC）
-        val visibleImages = buffer.images.placementsInViewport(startAbs, startAbs + buffer.rows)
-        if (visibleImages.isNotEmpty()) {
+        val visibleImages = buffer.images.placementsInViewport(startAbs, startAbs + visibleRows)
+        if (decodedImages.isNotEmpty()) {
             val iter = decodedImages.keys.iterator()
             while (iter.hasNext()) {
-                if (buffer.images.getImage(iter.next()) == null) iter.remove()
+                val data = iter.next()
+                if (buffer.images.getImage(data.id) !== data) iter.remove()
             }
+        }
+        if (visibleImages.isNotEmpty()) {
             for (p in visibleImages) {
-                val bmp =
-                    decodedImages.getOrPut(p.imageId) {
-                        buffer.images.getImage(p.imageId)?.let { data -> decodeImage(data.bytes) }
-                    } ?: continue
+                val data = buffer.images.getImage(p.imageId) ?: continue
+                val bmp = decodedImages.getOrPut(data) { decodeImage(data.bytes) } ?: continue
                 val boxW = (p.cols * cellW).coerceAtLeast(1f)
-                val boxH = (p.rows * cellH).coerceAtLeast(1f)
-                val scale = minOf(boxW / bmp.width.coerceAtLeast(1), boxH / bmp.height.coerceAtLeast(1))
-                val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
-                val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
+                val boxH = (p.sourceRows * cellH).coerceAtLeast(1f)
+                val src = p.source
+                if (src.x >= bmp.width || src.y >= bmp.height) continue
+                val width = minOf(src.width.takeIf { it > 0 } ?: bmp.width, bmp.width - src.x)
+                val height = minOf(src.height.takeIf { it > 0 } ?: bmp.height, bmp.height - src.y)
+                val scale = minOf(boxW / width, boxH / height)
+                val drawW = (width * scale).toInt().coerceAtLeast(1)
+                val drawH = (height * scale).toInt().coerceAtLeast(1)
                 val dstX = (p.col * cellW).toInt()
-                val dstY = ((p.absRow - startAbs) * cellH).toInt()
-                drawImage(
-                    image = bmp,
-                    dstOffset = IntOffset(dstX, dstY),
-                    dstSize = IntSize(drawW, drawH),
-                )
+                val top = (p.absRow - startAbs) * cellH
+                val dstY = (top - p.sourceRow * cellH).toInt()
+                clipRect(top = top, bottom = top + p.rows * cellH) {
+                    drawImage(
+                        image = bmp,
+                        srcOffset = IntOffset(src.x, src.y),
+                        srcSize = IntSize(width, height),
+                        dstOffset = IntOffset(dstX, dstY),
+                        dstSize = IntSize(drawW, drawH),
+                    )
+                }
             }
         }
 
-        // 选择高亮
+        // 选区按复制时同一份行范围绘制，向上拖选和中文宽字符也能对齐。
         if (controller.selection.isActive) {
-            val sel = controller.selection
-            val selTop = minOf(sel.startRow, sel.endRow)
-            val selBottom = maxOf(sel.startRow, sel.endRow)
-            for (abs in selTop..selBottom) {
-                val r = abs - startAbs
-                if (r !in 0 until buffer.rows) continue
-                val fromCol =
-                    if (abs == sel.startRow && abs == sel.endRow) {
-                        minOf(sel.startCol, sel.endCol)
-                    } else if (abs == sel.startRow) {
-                        sel.startCol
-                    } else if (abs == sel.endRow) {
-                        sel.endCol
-                    } else {
-                        -1
-                    }
-                if (fromCol == -1) {
-                    drawRect(theme.selection(), Offset(0f, r * cellH), Size(buffer.cols * cellW, cellH))
-                } else {
-                    val toCol = if (abs == sel.endRow) maxOf(sel.startCol, sel.endCol) else buffer.cols - 1
-                    drawRect(
-                        theme.selection(),
-                        Offset(fromCol * cellW, r * cellH),
-                        Size((toCol - fromCol + 1) * cellW, cellH),
-                    )
-                }
+            for (r in 0 until visibleRows) {
+                val cols = controller.selection.columnsAt(startAbs + r) ?: continue
+                drawRect(
+                    theme.selection(),
+                    Offset(cols.first * cellW, r * cellH),
+                    Size((cols.last - cols.first + 1) * cellW, cellH),
+                )
             }
         }
 
@@ -1124,7 +1163,7 @@ fun TerminalView(
         // 稳态样式（2/4/6）常亮，闪烁样式按相位交替
         val steadyCursor = buffer.cursorStyle == 2 || buffer.cursorStyle == 4 || buffer.cursorStyle == 6
         if (buffer.cursorVisible &&
-            cursorScreenRow in 0 until buffer.rows &&
+            cursorScreenRow in 0 until visibleRows &&
             (steadyCursor || controller.cursorBlinkPhase)
         ) {
             val cursorColor =
@@ -1173,18 +1212,6 @@ fun TerminalView(
                     }
                 }
             }
-        }
-
-        // 滚动条（有历史时显示在右侧，可拖动）
-        if (scrollback > 0) {
-            val barW = 6f
-            val barX = size.width - barW - 4f
-            val trackH = (size.height - 4f).coerceAtLeast(1f)
-            val total = totalLines.toFloat().coerceAtLeast(buffer.rows.toFloat())
-            val thumbH = (buffer.rows / total * trackH).coerceAtLeast(24f)
-            val thumbY = (offset.toFloat() / scrollback * (trackH - thumbH)).coerceIn(0f, trackH - thumbH)
-            drawRect(theme.foreground().copy(alpha = 0.12f), Offset(barX, 2f), Size(barW, trackH))
-            drawRect(theme.foreground().copy(alpha = 0.45f), Offset(barX, 2f + thumbY), Size(barW, thumbH))
         }
     }
 }

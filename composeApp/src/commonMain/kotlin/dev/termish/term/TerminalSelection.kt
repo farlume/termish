@@ -44,13 +44,19 @@ class TerminalSelection(
     fun contains(
         row: Int,
         col: Int,
-    ): Boolean {
-        if (!isActive) return false
-        val (r1, c1, r2, c2) = normalized()
-        if (row < r1 || row > r2) return false
-        val from = if (row == r1) c1 else 0
-        val to = if (row == r2) c2 else buffer.cols - 1
-        return col in from..to
+    ): Boolean = columnsAt(row)?.contains(col) == true
+
+    /** Highlight and clipboard must agree, including reverse drags and both halves of a CJK glyph. */
+    fun columnsAt(row: Int): IntRange? {
+        if (!isActive || row !in 0 until buffer.totalLines() || buffer.cols < 1) return null
+        val (first, left, last, right) = normalized()
+        if (row !in first..last) return null
+        val cells = buffer.absLine(row).cells
+        var start = if (row == first) left.coerceIn(0, cells.lastIndex) else 0
+        var end = if (row == last) right.coerceIn(0, cells.lastIndex) else cells.lastIndex
+        if (start > 0 && cells[start].isWideTail) start--
+        if (end < cells.lastIndex && cells[end + 1].isWideTail) end++
+        return start..end
     }
 
     private fun normalized(): SelectionBounds =
@@ -62,26 +68,19 @@ class TerminalSelection(
 
     fun selectedText(): String {
         if (!isActive) return ""
-        val (r1, c1, r2, c2) = normalized()
+        val (r1, _, r2, _) = normalized()
         val sb = StringBuilder()
         var paragraphStart = true
         for (r in r1..minOf(r2, buffer.totalLines() - 1)) {
             if (r < 0) continue
             val line = buffer.absLine(r)
-            val from = if (r == r1) c1.coerceIn(0, buffer.cols - 1) else 0
-            val to = if (r == r2) c2.coerceIn(0, buffer.cols - 1) else buffer.cols - 1
-            val rowText =
-                if (from > to) {
-                    ""
-                } else {
-                    val sbRow = StringBuilder()
-                    for (c in from..to) {
-                        val cell = line.cells[c]
-                        if (cell.isWideTail) continue
-                        sbRow.appendCodePointSafely(cell.codePoint)
-                    }
-                    sbRow.toString().trimEnd()
-                }
+            val selected = columnsAt(r) ?: continue
+            val sbRow = StringBuilder()
+            for (c in selected) {
+                val cell = line.cells[c]
+                if (!cell.isWideTail) sbRow.appendCodePointSafely(cell.codePoint)
+            }
+            val rowText = sbRow.toString().trimEnd()
             // wrapped 是行尾标记：上一行自动折行时置位。
             // 续行直接接续上一段，不插入换行；但选区若从续行中间开始，
             // 则以该行为新段落起始（前面未选中的内容不接进来）。

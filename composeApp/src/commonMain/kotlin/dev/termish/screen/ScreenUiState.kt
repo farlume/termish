@@ -3,6 +3,8 @@ package dev.termish.screen
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
 
 /**
  * 屏幕会话 UI 状态（挂在会话条目上，切 tab 保留）。
@@ -56,8 +58,34 @@ class ScreenUiState {
     /** 高锐度文字模式（提高码率上限 + 缩短关键帧间隔）。 */
     var sharpText by mutableStateOf(false)
 
-    /** 优先使用 HEVC (H.265) 编码推流（需宿主机与解码器均支持，默认关闭）。 */
-    var preferHevc by mutableStateOf(false)
+    var displayCount by mutableStateOf(1)
+    var macDesktop by mutableStateOf(false)
+    internal var pendingConfig by mutableStateOf<ScreenStreamConfig?>(null)
+    internal val config get() = ScreenStreamConfig(streamFps, streamQuality, displayIndex, sharpText)
+    internal var changeConfig by mutableStateOf<((ScreenStreamConfig) -> Unit)?>(null)
+    internal var configFailed by mutableStateOf(false)
+
+    // 视图属于当前主机的画面会话，收起全屏后仍然保留。
+    internal val zoom = mutableStateOf(1f)
+    internal val pan = mutableStateOf(Offset.Zero)
+    internal var viewport = IntSize.Zero
+
+    internal fun forReconnect() =
+        ScreenUiState().also {
+            it.controlMode = controlMode
+            it.touchpadMode = touchpadMode
+            it.cursorX = cursorX
+            it.cursorY = cursorY
+            it.zoom.value = zoom.value
+            it.pan.value = pan.value
+            it.viewport = viewport
+            it.streamFps = streamFps
+            it.streamQuality = streamQuality
+            it.preferredStreamFps = preferredStreamFps
+            it.adaptiveFpsChangedAtMillis = adaptiveFpsChangedAtMillis
+            it.displayIndex = displayIndex
+            it.sharpText = sharpText
+        }
 
     /** 解码能力探测的帧率上限（0 = 未知；档位菜单据此隐藏超出项）。 */
     var decoderMaxFps by mutableStateOf(0)
@@ -94,7 +122,7 @@ class ScreenUiState {
     var keySender: ((keyCode: Int, mods: Int, text: String) -> Unit)? by mutableStateOf(null)
 
     /** 剪贴板推送到远端（pbcopy / wl-copy / xclip）。 */
-    var clipboardPush: ((String) -> Unit)? by mutableStateOf(null)
+    var clipboardPush: (suspend (String) -> Boolean)? by mutableStateOf(null)
 
     /** 从远端拉取剪贴板文本（pbpaste / wl-paste / xclip）。 */
     var clipboardPull: (suspend () -> String?)? by mutableStateOf(null)

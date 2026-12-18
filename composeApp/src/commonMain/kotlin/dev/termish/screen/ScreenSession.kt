@@ -8,13 +8,17 @@ import dev.termish.ssh.SshSession
 import dev.termish.ssh.createSftpSession
 import dev.termish.ssh.createSshSession
 import dev.termish.util.TermLog
+import dev.termish.util.base64Encode
 import dev.termish.util.ioDispatcher
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import org.jetbrains.compose.resources.ExperimentalResourceApi
@@ -78,8 +82,6 @@ class ScreenSession internal constructor(
     /** 非主动关闭的断流回调（EOF/异常）：AppRoot 借此自动重连（用户反馈：
      * relay 重启/会话切换导致「画面流已断开」需手动重连）。 */
     private val onStreamLost: (() -> Unit)? = null,
-    /** 播放器持续过载时请求 AppRoot 重写配置并重建会话。 */
-    private val onAdaptiveFpsRequested: ((Int) -> Unit)? = null,
 ) {
     private var ssh: SshSession? = null
     private var player: ScreenPlayer? = null
@@ -173,12 +175,7 @@ class ScreenSession internal constructor(
                 val authToken = parseAuthToken(result.stdout)
                 // 远端推流参数回读：同步 UI 档位（relay 每连接读 conf，重装 App/
                 // 多端写入后远端值可能与本机默认不同——否则 UI 显示 30 实推 120）
-                val (cfgFps, cfgScale) = parseStreamCfg(result.stdout)
-                cfgFps?.let {
-                    uiState.streamFps = it
-                    if (uiState.preferredStreamFps == 0) uiState.preferredStreamFps = it
-                }
-                cfgScale?.let { uiState.streamQuality = qualityIndexFor(it) }
+                uiState.readStreamSettings(result.stdout)
                 if (tcpPort == null || authToken == null) {
                     uiState.error = if (authToken == null) messages.relayUpgradeRequired else messages.tcpPortMissing
                     uiState.serviceMissing = authToken == null
@@ -236,16 +233,7 @@ class ScreenSession internal constructor(
                 // 解码能力探测（按当前画质档位对应分辨率）：档位菜单据此
                 // 隐藏解码器跑不满的帧率项（旗舰机 1080p 通常 60+；若探测
                 // 值更低说明真瓶颈，推高了也白推——解码器满载排队延迟更高）
-                val capScale = uiState.streamQuality
-                val capW =
-                    when (capScale) {
-                        0 -> 960
-                        2 -> 1920
-                        3 -> 2560
-                        else -> 1280
-                    }
-                uiState.decoderMaxFps = probeDecoderMaxFps(capW, (capW * 9 / 16).coerceAtLeast(480))
-                TermLog.i("screen") { "decoder capability: ${uiState.decoderMaxFps}fps @ ${capW}p" }
+                refreshDecoderLimit()
                 // close() 也可能发生在播放器/解码能力初始化期间。必须在真正发送
                 // TCP 认证包前再核对一次，否则已被替换的旧会话仍会晚到远端，
                 // 抢占新会话并造成 3~6 秒一次的断开循环。
@@ -355,7 +343,6 @@ class ScreenSession internal constructor(
                     var previousUiTransport = previousTransport
                     var previousUiPlayer = p.metrics()
                     var previousUiMetricsAt = lastMetricsLogAt
-                    var adaptiveRequestPending = false
                     while (running && tcp.isActive()) {
                         delay(1_000)
                         val now = Clock.System.now().toEpochMilliseconds()
@@ -423,21 +410,13 @@ class ScreenSession internal constructor(
                                     nowMillis = now,
                                     lastChangeAtMillis = uiState.adaptiveFpsChangedAtMillis,
                                 )
-                            if (!adaptiveRequestPending && requestedFps != null && requestedFps != uiState.streamFps) {
-                                adaptiveRequestPending = true
-                                val oldFps = uiState.streamFps
-                                uiState.streamFps = requestedFps
-                                uiState.adaptiveFpsChangedAtMillis = now
-                                TermLog.w("screen") {
-                                    "adaptive fps: $oldFps->$requestedFps " +
-                                        "preferred=${uiState.preferredStreamFps} " +
-                                        "decoderMax=${uiState.decoderMaxFps}"
-                                }
-                                onAdaptiveFpsRequested?.invoke(requestedFps)
+                            if (uiState.pendingConfig == null && requestedFps != null && requestedFps != uiState.streamFps) {
+                                requestConfig(uiState.config.copy(fps = requestedFps), adaptive = true)
                             }
                         }
                     }
                 }
+                uiState.changeConfig = { requestConfig(it, adaptive = false) }
                 uiState.connected = true
                 // 远程操作发送器：控制包走 TCP 通道
                 uiState.controlSender = { type, x, y, extra ->
@@ -452,9 +431,7 @@ class ScreenSession internal constructor(
                     }
                 }
                 uiState.clipboardPush = { text ->
-                    scope.launch(ioDispatcher()) {
-                        pushRemoteClipboard(text)
-                    }
+                    withContext(ioDispatcher()) { pushRemoteClipboard(text) }
                 }
                 uiState.clipboardPull = {
                     withContext(ioDispatcher()) {
@@ -733,24 +710,46 @@ class ScreenSession internal constructor(
         }
     }
 
-    private fun pushRemoteClipboard(text: String) {
-        val s = ssh ?: return
-        val b64 = dev.termish.util.base64Encode(text.encodeToByteArray())
-        val cmd =
-            "printf '%s' '$b64' | base64 -d | " +
-                "(command -v pbcopy >/dev/null 2>&1 && pbcopy || " +
-                "command -v wl-copy >/dev/null 2>&1 && wl-copy || " +
-                "command -v xclip >/dev/null 2>&1 && xclip -selection clipboard || true)"
-        runCatching { s.runCommand(cmd, 5_000) }
+    // Keep clipboard payloads out of command lines. One bounded base64 line
+    // terminates the stdin request without closing the SSH reply channel.
+    private suspend fun pushRemoteClipboard(text: String): Boolean {
+        val s = ssh ?: return false
+        if (text.isEmpty() || !running || !uiState.controlMode) return false
+        val bytes = text.encodeToByteArray()
+        if (bytes.size > MAX_CLIP_BYTES) return false
+        val channel = runCatching { s.startExecRaw(CLIPBOARD_WRITE) }.getOrNull() ?: return false
+        val timeout =
+            scope.launch(ioDispatcher()) {
+                delay(5_000)
+                channel.close()
+            }
+        return try {
+            channel.write((base64Encode(bytes) + "\n").encodeToByteArray())
+            val result = StringBuilder()
+            while (result.length < 64) {
+                val chunk = channel.read() ?: break
+                result.append(chunk.decodeToString())
+                if ('\n' in result) break
+            }
+            result.toString().trim() == "SCREEN_CLIP_OK"
+        } catch (_: Exception) {
+            false
+        } finally {
+            timeout.cancel()
+            channel.close()
+        }
     }
 
     private fun pullRemoteClipboard(): String? {
         val s = ssh ?: return null
+        if (!running) return null
         val cmd =
-            "(command -v pbpaste >/dev/null 2>&1 && pbpaste || " +
-                "command -v wl-paste >/dev/null 2>&1 && wl-paste -n || " +
-                "command -v xclip >/dev/null 2>&1 && xclip -o -selection clipboard || true)"
-        return runCatching { s.runCommand(cmd, 5_000) }.getOrNull()?.takeIf { it.isNotEmpty() }
+            "(if command -v pbpaste >/dev/null; then pbpaste; " +
+                "elif command -v wl-paste >/dev/null; then wl-paste -n; " +
+                "elif command -v xclip >/dev/null; then xclip -o -selection clipboard; fi) | head -c ${MAX_CLIP_BYTES + 1}"
+        return runCatching { s.runCommand(cmd, 5_000) }
+            .getOrNull()
+            ?.takeIf { running && it.isNotEmpty() && it.encodeToByteArray().size <= MAX_CLIP_BYTES }
     }
 
     private fun uploadFileToRemoteDesktop(
@@ -769,27 +768,75 @@ class ScreenSession internal constructor(
         return runCatching { s.runCommand(cmd, 30_000)?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
     }
 
-    /**
-     * 设置远端推流参数（帧率/分辨率）：SSH 写 relay 配置（~/.termish-screen.conf），
-     * 下次重建会话（relay 每连接读取）生效。
-     */
+    private var configJob: Job? = null
+    private val configMutex = Mutex()
+
+    private fun refreshDecoderLimit() {
+        val width =
+            when (uiState.streamQuality) {
+                0 -> 960
+                2 -> 1920
+                3 -> 2560
+                else -> 1280
+            }
+        uiState.decoderMaxFps = probeDecoderMaxFps(width, width * 9 / 16)
+    }
+
+    // Coalesce taps and serialize writes. A stale SSH completion cannot replace
+    // the latest selection or create another connection to the same desktop.
+    private fun requestConfig(
+        config: ScreenStreamConfig,
+        adaptive: Boolean,
+    ) {
+        if (!running || !uiState.connected || config.display > uiState.displayCount) return
+        uiState.pendingConfig = config
+        uiState.configFailed = false
+        configJob?.cancel()
+        configJob =
+            scope.launch {
+                delay(200)
+                val ok = writeConfig(config)
+                if (!running || !uiState.connected) return@launch
+                uiState.pendingConfig = null
+                if (!ok || tcpSession?.reloadConfig() != true) {
+                    uiState.configFailed = true
+                    return@launch
+                }
+                if (!adaptive && config.fps != uiState.streamFps) uiState.preferredStreamFps = config.fps
+                if (uiState.displayIndex != config.display) {
+                    uiState.cursorX = 0.5f
+                    uiState.cursorY = 0.5f
+                }
+                uiState.streamQuality = config.quality
+                uiState.streamFps = config.fps
+                uiState.displayIndex = config.display
+                uiState.sharpText = config.sharp
+                uiState.adaptiveFpsChangedAtMillis = Clock.System.now().toEpochMilliseconds()
+                player?.updateTargetFps(config.fps)
+                refreshDecoderLimit()
+            }
+    }
+
+    // Fallback after a disconnect only persists the choice for the next login.
     suspend fun setStreamConfig(
         fps: Int,
         scale: String,
-    ): Boolean {
-        val s = ssh ?: return false
-        val display = uiState.displayIndex.coerceIn(1, 8)
-        val sharp = if (uiState.sharpText) 1 else 0
-        val codec = if (uiState.preferHevc) "hevc" else "h264"
-        // scale 为受控常量（如 1280:-2，无引号字符），安全直接拼接
-        val cmd =
-            "printf 'fps=%d\\nscale=%s\\ndisplay=%d\\nsharp_text=%d\\ncodec=%s\\n' " +
-                "$fps '$scale' $display $sharp '$codec' > ~/.termish-screen.conf"
-        return withContext(ioDispatcher()) { s.runCommand(cmd, 5_000) != null }
-    }
+    ): Boolean = writeConfig(uiState.config.copy(fps = fps, quality = qualityIndexFor(scale)))
+
+    private suspend fun writeConfig(config: ScreenStreamConfig): Boolean =
+        configMutex.withLock {
+            withContext(ioDispatcher()) {
+                runCatching {
+                    ssh?.runCommand(config.writeCommand(), 5_000)?.trim() == "SCREEN_CONFIG_OK"
+                }.getOrDefault(false)
+            }
+        }
 
     fun close() {
         running = false
+        configJob?.cancel()
+        uiState.pendingConfig = null
+        uiState.changeConfig = null
         firstFrameDeadline = 0
         firstFrameError = null
         tcpSession?.close()
@@ -815,6 +862,20 @@ class ScreenSession internal constructor(
     }
 
     companion object {
+        private const val MAX_CLIP_BYTES = 1024 * 1024
+        internal val CLIPBOARD_WRITE =
+            """
+            IFS= read -r data || exit 1
+            if command -v pbcopy >/dev/null; then
+              printf %s "${'$'}data" | base64 -D | pbcopy
+            elif command -v wl-copy >/dev/null; then
+              printf %s "${'$'}data" | base64 -d | wl-copy
+            elif command -v xclip >/dev/null; then
+              printf %s "${'$'}data" | base64 -d | xclip -selection clipboard
+            else exit 1
+            fi && echo SCREEN_CLIP_OK
+            """.trimIndent()
+
         /** 推流服务 TCP 端口（LaunchAgent 常驻；读流脚本 lsof 探测存活）。 */
         const val SCREEN_PORT = ScreenServiceAssets.SCREEN_PORT
 
@@ -999,11 +1060,17 @@ class ScreenSession internal constructor(
             fi
             BACKEND="${'$'}(cat "${'$'}HOME/Library/Application Support/termish/screen-service.backend" 2>/dev/null)"
             if [ -x "${'$'}NATIVE" ] && { [ "${'$'}BACKEND" = "rust" ] || [ "${'$'}BACKEND" = "python-macos" ]; }; then
-              "${'$'}NATIVE" --display-state 2>&1 | grep -E 'SCREEN_(ASLEEP|LOCKED)' >&2 || true
+              STATE=${'$'}("${'$'}NATIVE" --display-state 2>/dev/null)
+              printf '%s\n' "${'$'}STATE" | grep -E '^SCREEN_(ASLEEP|LOCKED)' >&2 || true
+              printf '%s\n' "${'$'}STATE" | grep -E '^SCREEN_DISPLAYS:[1-8]${'$'}' || true
             fi
             # 推流参数回读（客户端同步档位显示；conf 可能为其它端写入的旧值）
             CFG="${'$'}HOME/.termish-screen.conf"
-            [ -f "${'$'}CFG" ] && grep -E '^(fps|scale)=' "${'$'}CFG" | sed 's/^fps=/SCREEN_CFG_FPS:/;s/^scale=/SCREEN_CFG_SCALE:/' || true
+            echo "SCREEN_OS:${'$'}OS"
+            if [ "${'$'}OS" = Linux ] && [ "${'$'}USER_SESSION_TYPE" = x11 ] && command -v xdpyinfo >/dev/null; then
+              LC_ALL=C xdpyinfo 2>/dev/null | awk '/number of screens:/ {print "SCREEN_DISPLAYS:" ${'$'}NF}'
+            fi
+            [ -f "${'$'}CFG" ] && grep -E '^(fps|scale|display|sharp_text)=' "${'$'}CFG" | sed 's/^fps=/SCREEN_CFG_FPS:/;s/^scale=/SCREEN_CFG_SCALE:/;s/^display=/SCREEN_CFG_DISPLAY:/;s/^sharp_text=/SCREEN_CFG_SHARP:/' || true
             # 视频流走 SSH direct-tcpip：只回报 relay 的远端回环 TCP 端口，
             # 客户端无需也不会直接访问公网端口。token 仅经已认证 SSH stdout
             # 返回，不写日志；direct-tcpip 建连后先用它做握手。

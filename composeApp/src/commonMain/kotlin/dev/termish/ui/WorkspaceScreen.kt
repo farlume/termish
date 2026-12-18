@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -81,6 +82,7 @@ internal fun WorkspaceScreen(
     onAddHost: () -> Unit,
     onConnect: (Host) -> Unit,
     onManage: (Host) -> Unit,
+    onScreen: (Host) -> Unit,
     onPreview: (WorkspaceTarget) -> Unit,
     onAttach: (WorkspaceTarget) -> Unit,
     onOpen: (HostSessionItem) -> Unit,
@@ -237,6 +239,16 @@ internal fun WorkspaceScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val screen = sessions.filterIsInstance<HostSessionItem.Screen>().firstOrNull { it.hostId == host.id }
+                                if (host.jumpHostId == null || screen != null) {
+                                    IconButton(onClick = { if (screen != null) onOpen(screen) else onScreen(host) }) {
+                                        Icon(
+                                            Icons.Default.Monitor,
+                                            "${host.displayName} · ${s.screen.menuLabel}",
+                                            tint = if (screen?.isConnected == true) colors.primary else colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                                 when {
                                     snapshot == null || snapshot.loading -> CircularProgressIndicator(Modifier.size(Sizes.IconSmall))
                                     snapshot.failure != null -> TextButton(onClick = { onManage(host) }) { Text(w.manage) }

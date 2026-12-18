@@ -68,7 +68,7 @@ mosh 分两层，边界刻意保持干净：
 
 复用项目自研模拟器，按 `HostMessage` diff 演化（`HostBytes` / `Resize` / `EchoAck`）：
 
-- `fork()` = `buffer.shallowFork()`（COW 浅分叉，O(行数)）+ 新模拟器实例——分叉同样只深拷贝 buffer。
+- `fork()` = `buffer.shallowFork()`（COW 浅分叉，O(行数)）+ 新模拟器实例——分叉共享不可变图片字节，各自维护图片索引和放置位置。将影子缓冲复制到 UI 时按回看裁剪量移动图片，保留部分可见图片的源行偏移。
 - `buffer` 有 Mutex：会话协程 applyDiff/resize 与 UI 拷贝线程互斥（resize 半程读行会越界）。
 - 影子缓冲回看无上限（`Int.MAX_VALUE`）：UI 缓冲自行裁剪，影子截断会让 diff 错位。
 

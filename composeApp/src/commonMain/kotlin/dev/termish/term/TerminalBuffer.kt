@@ -133,7 +133,9 @@ class TerminalBuffer(
     var defaultBgRgb: Int = 0x0e0f13
 
     /** 终端内联图片存储（iTerm2 OSC 1337 / Kitty Graphics APC）。 */
-    val images: TerminalImageStore = TerminalImageStore()
+    private val normalImages = TerminalImageStore()
+    private val altImages = TerminalImageStore()
+    val images: TerminalImageStore get() = if (altScreen) altImages else normalImages
 
     /** 默认光标色（RGB），用于应答 OSC 12 查询；OSC 12 设置后覆盖。 */
     var defaultCursorRgb: Int = 0x58a6ff
@@ -484,12 +486,14 @@ class TerminalBuffer(
 
     /** ED 2：清屏。xterm 语义：不移动光标。 */
     fun eraseScreen() {
+        images.eraseVisible(scrollbackSize(), totalLines())
         for (r in 0 until rows) mutableLine(r).clear()
         markChanged()
     }
 
     /** ED 3：清屏并清空滚动回看（普通屏）。 */
     fun eraseScreenAndScrollback() {
+        images.clear()
         eraseScreen()
         if (!altScreen) {
             repeat(normal.size - rows) { normal.removeFirst() }
@@ -532,6 +536,7 @@ class TerminalBuffer(
     fun insertLines(n: Int) {
         val count = minOf(n, scrollBottom - cursorRow + 1)
         if (cursorRow < scrollTop || cursorRow > scrollBottom) return
+        images.moveRows(scrollbackSize() + cursorRow, scrollbackSize() + scrollBottom + 1, count)
         for (r in scrollBottom downTo cursorRow + count) {
             val src = lineAt(r - count) // 只读
             val dst = mutableLine(r) // 写
@@ -547,6 +552,7 @@ class TerminalBuffer(
     fun deleteLines(n: Int) {
         val count = minOf(n, scrollBottom - cursorRow + 1)
         if (cursorRow < scrollTop || cursorRow > scrollBottom) return
+        images.moveRows(scrollbackSize() + cursorRow, scrollbackSize() + scrollBottom + 1, -count)
         for (r in cursorRow until scrollBottom - count + 1) {
             val src = lineAt(r + count) // 只读
             val dst = mutableLine(r) // 写
@@ -565,15 +571,19 @@ class TerminalBuffer(
     fun scrollUp(n: Int) {
         if (scrollTop == 0 && scrollBottom == rows - 1 && !altScreen) {
             // 全屏滚动：追加新行（进入滚动回看）
+            val before = normal.size
             repeat(n) {
                 normal.addLast(TerminalLine(cols))
                 if (maxScrollbackLines != Int.MAX_VALUE && normal.size > maxScrollbackLines + rows) {
                     normal.removeFirst()
                 }
             }
+            val dropped = n - (normal.size - before)
+            if (dropped > 0) normalImages.moveRows(0, before, -dropped)
         } else if (altScreen || scrollTop < scrollBottom) {
             val region = scrollBottom - scrollTop + 1
             val count = minOf(n, region)
+            images.moveRows(scrollbackSize() + scrollTop, scrollbackSize() + scrollBottom + 1, -count)
             for (r in scrollTop until scrollTop + region - count) {
                 copyLine(r + count, r)
             }
@@ -587,6 +597,7 @@ class TerminalBuffer(
     fun scrollDown(n: Int) {
         if (scrollTop == 0 && scrollBottom == rows - 1 && !altScreen) {
             // 全屏向下滚动（回看内容回到屏幕）
+            if (normal.size > rows) normalImages.moveRows(0, normal.size, minOf(n, normal.size))
             repeat(n) {
                 if (normal.size > rows) {
                     normal.removeLast()
@@ -596,6 +607,7 @@ class TerminalBuffer(
         } else {
             val region = scrollBottom - scrollTop + 1
             val count = minOf(n, region)
+            images.moveRows(scrollbackSize() + scrollTop, scrollbackSize() + scrollBottom + 1, count)
             for (r in (scrollBottom) downTo scrollTop + count) {
                 copyLine(r - count, r)
             }
@@ -624,7 +636,10 @@ class TerminalBuffer(
         altScreen = true
         // 1049 进入备用屏应清屏（xterm 行为）；1047/47 不清。
         // 不清的话上次 vim/tmux 的残留会在再次进入时闪一帧。
-        if (clear) for (r in 0 until rows) mutableLine(r).clear()
+        if (clear) {
+            altImages.clear()
+            for (r in 0 until rows) mutableLine(r).clear()
+        }
         cursorRow = 0
         cursorCol = 0
         savedCursorRow = 0
@@ -636,8 +651,8 @@ class TerminalBuffer(
 
     fun leaveAltScreen() {
         if (!altScreen) return
+        altImages.clear()
         altScreen = false
-        images.clear()
         cursorRow = 0
         cursorCol = 0
         markChanged()
@@ -696,12 +711,13 @@ class TerminalBuffer(
 
         // 调整行数
         if (newRows < rows) {
+            altImages.eraseVisible(newRows, rows)
             // 屏幕变矮（如键盘弹出）：优先丢弃光标下方的空白行，保证光标与
             // 提示符仍留在可视区（xterm 行为）；仍不够的收缩量由
             // “可见屏幕 = normal 末尾 newRows 行”自然把顶部行挤入回看。
             val cursorAbs = normal.size - rows + cursorRow
             var toDrop = rows - newRows
-            while (toDrop > 0 && normal.size - 1 > cursorAbs && normal.last().isBlank()) {
+            while (toDrop > 0 && normal.size - 1 > cursorAbs && normal.last().isBlank() && normalImages.placementsInViewport(normal.lastIndex, normal.size).isEmpty()) {
                 normal.removeLast()
                 toDrop--
             }
@@ -713,9 +729,11 @@ class TerminalBuffer(
             }
         }
         // 限制回看总量（Int.MAX_VALUE = 无上限，影子终端用；普通 UI 缓冲保留上限）
+        val beforeTrim = normal.size
         while (maxScrollbackLines != Int.MAX_VALUE && normal.size > maxScrollbackLines + newRows) {
             normal.removeFirst()
         }
+        if (beforeTrim > normal.size) normalImages.moveRows(0, beforeTrim, normal.size - beforeTrim)
 
         cols = newCols
         rows = newRows
@@ -748,6 +766,8 @@ class TerminalBuffer(
             Array(rows) { idx ->
                 alt[idx].also { it.shared = true }
             }
+        dst.normalImages.copyFrom(normalImages)
+        dst.altImages.copyFrom(altImages)
         dst.copyStateFieldsFrom(this)
         return dst
     }
@@ -836,6 +856,8 @@ class TerminalBuffer(
                 }
             }
         }
+        if (normalImages.copyFrom(other.normalImages, offset)) changed = true
+        if (altImages.copyFrom(other.altImages)) changed = true
         if (copyStateFieldsFrom(other)) changed = true
         if (changed) markChanged()
         return changed

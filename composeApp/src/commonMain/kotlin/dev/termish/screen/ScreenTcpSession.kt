@@ -408,6 +408,12 @@ class ScreenTcpSession(
             }
     }
 
+    internal fun reloadConfig(): Boolean {
+        if (!active) return false
+        val reload = ScreenControlPacket.encode(ScreenControlPacket.TYPE_HEARTBEAT, 0f, 0f, 1)
+        return runCatching { channel.write(frameScreenTcpControl(reload)) }.isSuccess
+    }
+
     fun sendRaw(data: ByteArray) {
         if (!active) return
         runCatching { channel.write(frameScreenTcpControl(data)) }

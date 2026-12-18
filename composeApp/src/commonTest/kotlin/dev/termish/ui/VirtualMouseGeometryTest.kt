@@ -143,4 +143,12 @@ class VirtualMouseGeometryTest {
         assertEquals(120f, push.overlapPx, 0.01f)
         assertEquals(380f, push.anchorX, 0.01f)
     }
+
+    @Test
+    fun trackpadFollowsZoomedCursorAtEdgesOnly() {
+        assertEquals(-50f, followCursor(-50f, 45f, 100f, 2f))
+        assertEquals(-65f, followCursor(-50f, 105f, 100f, 2f))
+        assertEquals(0f, followCursor(-5f, -2f, 100f, 2f))
+        assertEquals(-100f, followCursor(-96f, 100f, 100f, 2f))
+    }
 }

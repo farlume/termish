@@ -295,8 +295,6 @@ fun AppRoot(repository: HostRepository) {
     var sftpHostKey by remember { mutableStateOf<HostKeyRequest?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    lateinit var applyScreenStreamConfig: (Host, Int, String, Boolean) -> Unit
-
     /**
      * 建立 SFTP 会话（认证/主机密钥确认走全局弹窗），成功后回调 [onEstablished]。
      * 供首次连接与断线重连复用；失败由调用方处理（首次=Snackbar，重连=保持 banner）。
@@ -496,7 +494,7 @@ fun AppRoot(repository: HostRepository) {
                                 val owner = current.ownerSessionId
                                 TermLog.i("screen") { "auto-reconnect ${host.name} attempt=$attempt" }
                                 try {
-                                    establishScreen(host) { newSession, newUi ->
+                                    establishScreen(host, sourceUiState.forReconnect()) { newSession, newUi ->
                                         val latest = screenSessions.firstOrNull { it.host.id == host.id }
                                         if (latest?.uiState !== sourceUiState) {
                                             newSession.close()
@@ -505,10 +503,6 @@ fun AppRoot(repository: HostRepository) {
                                         latest.session?.close()
                                         screenSessions.removeAll { it.host.id == host.id }
                                         newUi.streamReconnectAttempts = attempt
-                                        newUi.streamFps = sourceUiState.streamFps
-                                        newUi.streamQuality = sourceUiState.streamQuality
-                                        newUi.preferredStreamFps = sourceUiState.preferredStreamFps
-                                        newUi.adaptiveFpsChangedAtMillis = sourceUiState.adaptiveFpsChangedAtMillis
                                         screenSessions.add(
                                             ScreenSessionEntry(host, owner, newSession, newUi, current.createdAt),
                                         )
@@ -519,14 +513,6 @@ fun AppRoot(repository: HostRepository) {
                             }
                         screenReconnectJobs[host.id] = reconnectJob
                     }
-                },
-                onAdaptiveFpsRequested = { fps ->
-                    applyScreenStreamConfig(
-                        host,
-                        fps,
-                        ScreenSession.scaleForQuality(uiState.streamQuality),
-                        false,
-                    )
                 },
             )
         withContext(ioDispatcher()) { session.start() }
@@ -581,7 +567,7 @@ fun AppRoot(repository: HostRepository) {
                         // 装完重建推流会话（读流重连）
                         scope.launch {
                             try {
-                                establishScreen(host) { session, uiState ->
+                                establishScreen(host, entry.uiState.forReconnect()) { session, uiState ->
                                     val latest = screenSessions.firstOrNull { it.host.id == host.id }
                                     if (latest?.uiState !== entry.uiState) {
                                         session.close()
@@ -589,8 +575,6 @@ fun AppRoot(repository: HostRepository) {
                                     }
                                     latest.session?.close()
                                     screenSessions.removeAll { it.host.id == host.id }
-                                    uiState.preferredStreamFps = entry.uiState.preferredStreamFps
-                                    uiState.adaptiveFpsChangedAtMillis = entry.uiState.adaptiveFpsChangedAtMillis
                                     screenSessions.add(
                                         ScreenSessionEntry(host, entry.ownerSessionId, session, uiState, entry.createdAt),
                                     )
@@ -619,11 +603,13 @@ fun AppRoot(repository: HostRepository) {
         scope.launch {
             try {
                 existingEntry?.session?.close()
-                establishScreen(host, refreshPermissionsBeforeStart = refreshPermissions) { session, uiState ->
+                establishScreen(host, existingEntry?.uiState?.forReconnect() ?: ScreenUiState(), refreshPermissionsBeforeStart = refreshPermissions) { session, uiState ->
+                    if (screenSessions.firstOrNull { it.host.id == host.id }?.uiState !== existingEntry?.uiState) {
+                        session.close()
+                        return@establishScreen
+                    }
                     screenSessions.firstOrNull { it.host.id == host.id }?.session?.close()
                     screenSessions.removeAll { it.host.id == host.id }
-                    uiState.preferredStreamFps = existingEntry?.uiState?.preferredStreamFps ?: 0
-                    uiState.adaptiveFpsChangedAtMillis = existingEntry?.uiState?.adaptiveFpsChangedAtMillis ?: 0
                     screenSessions.add(
                         ScreenSessionEntry(
                             host,
@@ -651,62 +637,6 @@ fun AppRoot(repository: HostRepository) {
         workspace.release(host.id)
         sessionManager.closeAllForHost(host.id)
         closeScreenForHost(host)
-    }
-
-    // 帧率/画质切换：SSH 写远端 relay 配置 → 重建会话生效。
-    // userInitiated=false 时保留用户上限，后续稳定窗口可逐级恢复。
-    // ⚠️ 档位必须设置在【重建后的新 uiState】上：重建（establishScreen）
-    // 会创建新 ScreenUiState（默认档位），设在旧对象上会被替换掉，
-    // 右上角数字永远不变（用户反馈）
-    applyScreenStreamConfig = { host, fps, scale, userInitiated ->
-        screenReconnectJobs.remove(host.id)?.cancel()
-        lateinit var configJob: Job
-        configJob =
-            scope.launch {
-                // 菜单连续切帧率/画质时只应用最后一次选择。此前每次点击都会启动
-                // 独立 SSH + direct-tcpip；慢请求在被新请求替换后仍可能晚到并踢掉
-                // 当前画面，表现为固定数秒重复断开。
-                delay(250)
-                val entry = screenSessions.firstOrNull { it.host.id == host.id }
-                // 旧条目 uiState 也同步档位：断流自动重连（onStreamLost）
-                // 用旧 uiState 重建时会保留新档位，不被 30 覆盖（用户反馈：
-                // 切帧率后右上角仍显示 30——自动重连与重建竞态）
-                entry?.uiState?.streamFps = fps
-                entry?.uiState?.streamQuality = ScreenSession.qualityIndexFor(scale)
-                if (userInitiated) entry?.uiState?.preferredStreamFps = fps
-                entry?.session?.setStreamConfig(fps, scale)
-                establishScreen(host) { session, uiState ->
-                    if (screenReconnectJobs[host.id] !== configJob) {
-                        session.close()
-                        return@establishScreen
-                    }
-                    screenSessions.firstOrNull { it.host.id == host.id }?.session?.close()
-                    screenSessions.removeAll { it.host.id == host.id }
-                    uiState.streamFps = fps
-                    uiState.streamQuality = ScreenSession.qualityIndexFor(scale)
-                    uiState.preferredStreamFps =
-                        if (userInitiated) {
-                            fps
-                        } else {
-                            entry?.uiState?.preferredStreamFps?.takeIf { it > 0 } ?: fps
-                        }
-                    uiState.adaptiveFpsChangedAtMillis =
-                        entry?.uiState?.adaptiveFpsChangedAtMillis ?: 0
-                    screenSessions.add(
-                        ScreenSessionEntry(
-                            host,
-                            entry?.ownerSessionId ?: "",
-                            session,
-                            uiState,
-                            entry?.createdAt ?: Clock.System.now().toEpochMilliseconds(),
-                        ),
-                    )
-                }
-            }
-        screenReconnectJobs[host.id] = configJob
-    }
-    val streamConfigChange: (Host, Int, String) -> Unit = { host, fps, scale ->
-        applyScreenStreamConfig(host, fps, scale, true)
     }
 
     // 覆盖层选主机后：建立 SFTP 会话（认证/主机密钥弹窗走全局 sftpAuth/sftpHostKey）。
@@ -1311,6 +1241,7 @@ fun AppRoot(repository: HostRepository) {
                                                         onAddHost = { navigate(Screen.Edit(null)) },
                                                         onConnect = ::connectWorkspace,
                                                         onManage = ::openWorkspaceHost,
+                                                        onScreen = openScreenFromHost,
                                                         onPreview = { if (!workspace.busy) herdrMirror = it },
                                                         onAttach = ::takeOver,
                                                         sessions = hostSessions,
@@ -1628,7 +1559,6 @@ fun AppRoot(repository: HostRepository) {
                                     // ⚠️ 档位必须设置在【重建后的新 uiState】上：重建（establishScreen）
                                     // 会创建新 ScreenUiState（默认档位），设在旧对象上会被替换掉，
                                     // 右上角数字永远不变（用户反馈）
-                                    onStreamConfigChange = streamConfigChange,
                                     // 屏幕断线重连：重建会话替换 tab
                                     onReconnectScreen = { tab ->
                                         scope.launch {

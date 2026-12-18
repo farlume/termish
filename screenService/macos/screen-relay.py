@@ -110,6 +110,19 @@ class Power:
             self.activity.value = 0
 
 
+def active_displays():
+    """Main display first. Both capture and input use the same CoreGraphics ID."""
+    if sys.platform != "darwin":
+        return []
+    api = c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    ids, count = (c.c_uint32 * 8)(), c.c_uint32()
+    api.CGMainDisplayID.restype = c.c_uint32
+    if api.CGGetActiveDisplayList(len(ids), ids, c.byref(count)):
+        return []
+    main = api.CGMainDisplayID()
+    return sorted(ids[:count.value], key=lambda value: (value != main, value))
+
+
 class Input:
     """The same CGEvent input API as the native service, under Python's identity."""
 
@@ -119,6 +132,7 @@ class Input:
         self.left = self.right = False
         self.origin = None
         self.last = Point()
+        self.display_id = 0
         self.lock = threading.RLock()
         if diagnostic or sys.platform != "darwin":
             return
@@ -209,9 +223,11 @@ class Input:
                     for code, _ in reversed(selected):
                         self.key(source, code, False)
                     return
-                bounds = self.api.CGDisplayBounds(self.api.CGMainDisplayID())
-                point = Point(bounds.origin.x + max(0, min(1, x)) * bounds.size.width,
-                              bounds.origin.y + max(0, min(1, y)) * bounds.size.height)
+                bounds = self.api.CGDisplayBounds(self.display_id or self.api.CGMainDisplayID())
+                if bounds.size.width < 1 or bounds.size.height < 1:
+                    return
+                point = Point(bounds.origin.x + max(0, min(1, x)) * (bounds.size.width - 1),
+                              bounds.origin.y + max(0, min(1, y)) * (bounds.size.height - 1))
                 self.last = point
                 if kind in (0, 1, 2, 6, 7, 11):
                     if kind == 11 and not self.left:
@@ -385,9 +401,13 @@ class Config:
         return "%d:none" % min(screens)[1]
 
     def args(self, scale):
-        fps, size = 30, "1280:-2"
+        fps, size, display, sharp = 30, "1280:-2", 1, False
         for line in self.quality.read_text().splitlines() if self.quality.exists() else []:
             key, _, value = line.partition("=")
+            if key == "display" and re.fullmatch("[1-8]", value):
+                display = int(value)
+            if key == "sharp_text":
+                sharp = value.lower() in ("1", "true")
             if key == "fps":
                 try:
                     fps = max(1, min(120, int(value)))
@@ -398,10 +418,21 @@ class Config:
                     size = value
         base = 24 if size == "native" or size.startswith("2560") else 10 if size.startswith("1920") else 6 if size.startswith("1280") else 4
         kbps = max(1000, base * (2 if fps >= 120 else 1.5 if fps >= 60 else 1) * 1000 * scale // 100)
+        if sharp:
+            kbps = min(48000 * scale // 100, kbps * 14 // 10)
+        gop = max(10, fps // 3) if sharp else max(15, fps // 2)
+        self.display_id = 0
         bitrate = "%dk" % kbps
         if not self.diagnostic and self.helper.is_file():
             width = "0" if size == "native" else size.split(":")[0]
-            return [str(self.helper), "--capture-native", str(fps), width, str(int(kbps * 1000))]
+            if display > 1:
+                screens = active_displays()
+                if display <= len(screens):
+                    self.display_id = screens[display - 1]
+            args = [str(self.helper), "--capture-native", str(fps), width, str(int(kbps * 1000))]
+            if self.display_id or sharp:
+                args.extend([str(self.display_id), str(gop)])
+            return args
         if self.diagnostic:
             source = ["-re", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=%d" % fps]
             encoder = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "aud=1"]
@@ -414,7 +445,7 @@ class Config:
             vf += ",scale=%s:flags=lanczos" % size
         framing = [] if self.diagnostic else ["-bsf:v", "dump_extra=freq=keyframe,h264_metadata=aud=insert"]
         return [self.ffmpeg] + source + ["-hide_banner", "-loglevel", "error", "-vf", vf] + encoder + [
-            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", "%dk" % max(500, kbps // 2), "-g", str(max(15, fps // 2)),
+            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", "%dk" % max(500, kbps // 2), "-g", str(gop),
             "-pix_fmt", "yuv420p",
         ] + framing + ["-f", "h264", "-"]
 
@@ -493,8 +524,16 @@ class Session:
                 if data.startswith(b"THF1"):
                     self.feedback(data)
                 else:
-                    parse_control(data)
-                    if data[4] != 13:
+                    kind, _, _, extra, _ = parse_control(data)
+                    if kind == 13 and extra == 1:
+                        # Explicit reload is scoped to the authenticated owner. Keep
+                        # the video socket, monotonic sequence and power assertions.
+                        with self.encoder_lock:
+                            if self.encoder is not None and not self.stopped.is_set():
+                                self.last_restart = time.monotonic()
+                                self.restart = True
+                                self.encoder.kill()
+                    elif kind != 13:
                         self.server.input.inject(data)
                 self.heartbeat = time.monotonic()
         except (OSError, EOFError, ValueError) as error:
@@ -518,8 +557,13 @@ class Session:
                     if self.stopped.is_set():
                         break
                     self.restart = False
+                    args = self.config.args(self.bitrate_scale)
+                    with self.server.input.lock:
+                        if self.server.input.display_id != self.config.display_id:
+                            self.server.input.release()
+                            self.server.input.display_id = self.config.display_id
                     with self.config.log.open("ab") as log:
-                        self.encoder = subprocess.Popen(self.config.args(self.bitrate_scale),
+                        self.encoder = subprocess.Popen(args,
                                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
                                                         close_fds=True)
                     encoder = self.encoder

@@ -311,7 +311,11 @@ impl Session {
             } else if let Some(control) = Control::parse(&data) {
                 *self.last_heartbeat.lock().unwrap() = Instant::now();
                 if control.kind == 13 {
-                    if last_wake.elapsed() > Duration::from_secs(15) {
+                    if control.extra == 1 {
+                        // A completed atomic config write may immediately supersede
+                        // an adaptive restart. The next child reads the latest file.
+                        self.request_restart("stream settings changed", 0);
+                    } else if last_wake.elapsed() > Duration::from_secs(15) {
                         platform::wake_display();
                         last_wake = Instant::now();
                     }
@@ -719,8 +723,13 @@ mod tests {
             (socket, pid)
         }
         fn encoder_stopped(&self, pid: i32) {
-            wait_for(|| unsafe { libc::kill(pid, 0) } != 0);
-            assert!(!self.config.encoder_pid_file.exists());
+            // The service publishes the disconnected state after reaping the
+            // encoder and cleaning up its PID file.
+            wait_for(|| {
+                !self.control.connected.load(Ordering::Acquire)
+                    && !self.config.encoder_pid_file.exists()
+                    && unsafe { libc::kill(pid, 0) } != 0
+            });
         }
     }
 
@@ -734,7 +743,6 @@ mod tests {
         fixture.control.request(Action::TogglePause);
         fixture.encoder_stopped(pid);
         assert!(fixture.control.paused.load(Ordering::Acquire));
-        assert!(!fixture.control.connected.load(Ordering::Acquire));
         let mut paused = fixture.authenticate();
         assert_eq!(paused.read(&mut [0]).unwrap(), 0);
         assert!(!fixture.config.encoder_pid_file.exists());
@@ -760,7 +768,6 @@ mod tests {
             Outcome::Quit
         );
         fixture.encoder_stopped(pid);
-        assert!(!fixture.control.connected.load(Ordering::Acquire));
     }
     #[test]
     fn replacing_stopped_owner_waits_for_in_progress_cleanup() {

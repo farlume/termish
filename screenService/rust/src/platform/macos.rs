@@ -29,6 +29,7 @@ type Ref = *const c_void;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> Rect;
     fn CGDisplayIsAsleep(display: u32) -> bool;
     fn CGSessionCopyCurrentDictionary() -> Ref;
@@ -181,6 +182,11 @@ pub fn display_asleep() -> bool {
     unsafe { CGDisplayIsAsleep(CGMainDisplayID()) }
 }
 pub fn display_state() {
+    let mut displays = [0u32; 8];
+    let mut count = 0;
+    if unsafe { CGGetActiveDisplayList(8, displays.as_mut_ptr(), &mut count) } == 0 {
+        println!("SCREEN_DISPLAYS:{count}");
+    }
     if display_asleep() {
         println!("SCREEN_ASLEEP");
     }

@@ -41,4 +41,20 @@ class TerminalSelectionTest {
 
         assertEquals("hij", sel.selectedText())
     }
+
+    @Test
+    fun draggingUpAcrossWideCharactersMatchesHighlightAndCopy() {
+        val b = TerminalBuffer(16, 4)
+        TerminalEmulator(b).write("012中文abc\r\n下一行".encodeToByteArray())
+        val s = TerminalSelection(b)
+        s.start(1, 2)
+        s.extend(0, 4)
+        assertEquals(3..15, s.columnsAt(0))
+        assertEquals(0..3, s.columnsAt(1))
+        assertEquals("中文abc\n下一", s.selectedText())
+        s.start(0, 4)
+        s.extend(0, 5)
+        assertEquals(3..6, s.columnsAt(0))
+        assertEquals("中文", s.selectedText())
+    }
 }

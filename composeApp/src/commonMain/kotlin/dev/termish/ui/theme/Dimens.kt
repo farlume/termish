@@ -27,6 +27,10 @@ object Corners {
 
 /** 组件尺寸 token。 */
 object Sizes {
+    /** 按窗口短边区分平板与横屏手机。 */
+    val LargeTerminalWindow = 600.dp
+    val TabletWheelStep = 10.dp
+
     /** 通用细边框。 */
     val BorderThin = 1.dp
 
@@ -108,6 +112,9 @@ object ScreenControlDimens {
     val PermissionBannerHorizontal = 12.dp
     val PermissionBannerVertical = 6.dp
 
+    val PanelWidth = 320.dp
+    val PanelBottom = 80.dp
+    val PanelCorner = 20.dp
     val FloatingButton = 44.dp
     val FloatingIcon = 24.dp
     val FloatingMargin = 14.dp

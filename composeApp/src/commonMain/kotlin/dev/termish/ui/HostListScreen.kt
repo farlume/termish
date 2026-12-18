@@ -147,8 +147,8 @@ sealed interface HostSessionItem {
         override val host: Host get() = entry.host
         val createdAt: Long get() = entry.createdAt
         override val isActive: Boolean get() = true
-        override val isConnecting: Boolean get() = entry.session == null
-        override val isConnected: Boolean get() = entry.session != null
+        override val isConnecting: Boolean get() = !isConnected && entry.uiState.error == null
+        override val isConnected: Boolean get() = entry.uiState.connected && entry.uiState.videoReady && entry.uiState.error == null
     }
 
     /** 只读通道只在持有连接时出现，点开回到对应主机的工作区。 */

@@ -116,7 +116,8 @@ fun SettingsScreen(
     val uriHandler = LocalUriHandler.current
     var theme by remember { mutableStateOf(settings.theme) }
     var terminalThemeIndex by remember { mutableStateOf(settings.terminalThemeIndex) }
-    var fontSize by remember { mutableStateOf(settings.terminalFontSize.toFloat()) }
+    val largeWindow = isLargeTerminalWindow()
+    var fontSize by remember(largeWindow) { mutableStateOf(settings.fontForTerminal(largeWindow).toFloat()) }
     var targetCols by remember { mutableStateOf(settings.terminalTargetCols.toFloat()) }
     var terminalType by remember { mutableStateOf(settings.terminalType) }
     var haptics by remember { mutableStateOf(settings.hapticFeedback) }
@@ -146,7 +147,8 @@ fun SettingsScreen(
             settings.copy(
                 theme = theme,
                 terminalThemeIndex = terminalThemeIndex,
-                terminalFontSize = fontSize.toInt(),
+                terminalFontSize = if (largeWindow) settings.terminalFontSize else fontSize.toInt(),
+                terminalLargeFontSize = if (largeWindow) fontSize.toInt() else settings.terminalLargeFontSize,
                 terminalTargetCols = targetCols.toInt(),
                 terminalType = terminalType,
                 hapticFeedback = haptics,

@@ -39,7 +39,18 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
                     .next()
                     .ok_or("capture bitrate missing")?
                     .parse::<i32>()?;
+                let display = args
+                    .next()
+                    .map(|v| v.parse::<u32>())
+                    .transpose()?
+                    .unwrap_or(0);
+                let gop = args
+                    .next()
+                    .map(|v| v.parse::<i32>())
+                    .transpose()?
+                    .unwrap_or((fps / 2).max(15));
                 if !(1..=120).contains(&fps)
+                    || !(1..=120).contains(&gop)
                     || !(0..=16384).contains(&width)
                     || width % 2 != 0
                     || !(100_000..=200_000_000).contains(&bitrate)
@@ -53,10 +64,12 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
                         width: i32,
                         bitrate: i32,
                         diagnostic: bool,
+                        display: u32,
+                        gop: i32,
                     ) -> i32;
                 }
                 std::process::exit(unsafe {
-                    termish_capture_main(fps, width, bitrate, arg == "--capture-test")
+                    termish_capture_main(fps, width, bitrate, arg == "--capture-test", display, gop)
                 });
             }
             #[cfg(target_os = "linux")]

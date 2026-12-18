@@ -143,7 +143,8 @@ fun ConnectionsScreen(
                                                         } else {
                                                             StatusColors.Neutral
                                                         }
-                                                    is HostSessionItem.Screen, is HostSessionItem.ReadOnly -> StatusColors.Connected
+                                                    is HostSessionItem.Screen -> if (item.isConnected) StatusColors.Connected else StatusColors.Neutral
+                                                    is HostSessionItem.ReadOnly -> StatusColors.Connected
                                                 },
                                             ),
                                     )
