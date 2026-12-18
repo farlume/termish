@@ -111,8 +111,8 @@ import org.jetbrains.compose.resources.painterResource
 
 /** 首页卡片与连接页展示的会话能力。 */
 sealed interface HostSessionItem {
-    val hostId: String
-    val createdAt: Long
+    val host: Host
+    val hostId: String get() = host.id
     val isActive: Boolean
     val isConnecting: Boolean
 
@@ -122,8 +122,8 @@ sealed interface HostSessionItem {
     data class Terminal(
         val controller: TerminalController,
     ) : HostSessionItem {
-        override val hostId: String get() = controller.host.id
-        override val createdAt: Long get() = controller.createdAt
+        override val host: Host get() = controller.host
+        val createdAt: Long get() = controller.createdAt
         override val isActive: Boolean get() = isActiveStatus(controller.status)
         override val isConnecting: Boolean
             get() = controller.status == ConnStatus.CONNECTING || controller.status == ConnStatus.AUTH
@@ -131,12 +131,10 @@ sealed interface HostSessionItem {
     }
 
     data class Sftp(
-        val host: Host,
+        override val host: Host,
         val session: SftpSession?,
-        override val createdAt: Long,
+        val createdAt: Long,
     ) : HostSessionItem {
-        override val hostId: String get() = host.id
-
         /** session=null 是进程重启后恢复的未连接条目：灰色断开态。 */
         override val isActive: Boolean get() = session != null
         override val isConnecting: Boolean get() = false
@@ -146,11 +144,20 @@ sealed interface HostSessionItem {
     data class Screen(
         val entry: ScreenSessionEntry,
     ) : HostSessionItem {
-        override val hostId: String get() = entry.host.id
-        override val createdAt: Long get() = entry.createdAt
+        override val host: Host get() = entry.host
+        val createdAt: Long get() = entry.createdAt
         override val isActive: Boolean get() = true
         override val isConnecting: Boolean get() = entry.session == null
         override val isConnected: Boolean get() = entry.session != null
+    }
+
+    /** 只读通道只在持有连接时出现，点开回到对应主机的工作区。 */
+    data class ReadOnly(
+        override val host: Host,
+    ) : HostSessionItem {
+        override val isActive = true
+        override val isConnecting = false
+        override val isConnected = true
     }
 }
 
@@ -175,6 +182,7 @@ fun HostListScreen(
     onStartSftp: (Host) -> Unit,
     onOpenScreen: (Host) -> Unit,
     onCloseAllSessions: (Host) -> Unit,
+    onOpenWorkspace: (Host) -> Unit,
     onImportHosts: (List<Host>) -> Unit = {},
     onOpenServices: (Host) -> Unit = {},
     onOpenHerdrApp: (Host) -> Unit = {},
@@ -343,6 +351,7 @@ fun HostListScreen(
                                         is HostSessionItem.Terminal -> onOpenSession(target.controller)
                                         is HostSessionItem.Sftp -> onOpenSftp(target.host, target.session)
                                         is HostSessionItem.Screen -> onOpenScreenSession(target.entry)
+                                        is HostSessionItem.ReadOnly -> onOpenWorkspace(target.host)
                                         null -> onConnect(host)
                                     }
                                 }
@@ -379,6 +388,7 @@ fun HostListScreen(
                             onOpenSftp = onOpenSftp,
                             onOpenScreenSession = onOpenScreenSession,
                             onCloseAllSessions = { onCloseAllSessions(host) },
+                            onOpenWorkspace = { onOpenWorkspace(host) },
                             onServices = { onOpenServices(host) },
                             onHerdrApp = { onOpenHerdrApp(host) },
                         )
@@ -551,6 +561,7 @@ private fun HostCard(
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAllSessions: () -> Unit,
+    onOpenWorkspace: () -> Unit,
     onServices: () -> Unit = {},
     onHerdrApp: () -> Unit = {},
 ) {
@@ -681,6 +692,7 @@ private fun HostCard(
                         onOpenSftp = onOpenSftp,
                         onOpenScreenSession = onOpenScreenSession,
                         onCloseAll = onCloseAllSessions,
+                        onOpenWorkspace = onOpenWorkspace,
                         onServices = onServices,
                         onHerdrApp = onHerdrApp,
                     )
@@ -702,6 +714,7 @@ private fun HostMoreMenu(
     onOpenSftp: (Host, SftpSession?) -> Unit,
     onOpenScreenSession: (ScreenSessionEntry) -> Unit,
     onCloseAll: () -> Unit,
+    onOpenWorkspace: () -> Unit,
     onServices: () -> Unit = {},
     onHerdrApp: () -> Unit = {},
 ) {
@@ -802,40 +815,24 @@ private fun HostMoreMenu(
                 )
             }
             sessions.forEach { item ->
-                // 三态标签：已连接绿 / 连接中橙 / 已断开灰（Sftp 会话恒为活跃）
-                val statusLabel =
-                    when (item) {
-                        is HostSessionItem.Terminal ->
-                            when (item.controller.status) {
-                                ConnStatus.CONNECTED -> s.hostsActive
-                                ConnStatus.CONNECTING, ConnStatus.AUTH -> s.connStatusConnecting
-                                else -> s.connStatusClosed
-                            }
-                        // SFTP：有连接=活跃；断开保留（session=null）=已断开，可进 tab 重连
-                        is HostSessionItem.Sftp -> if (item.session != null) s.hostsActive else s.connStatusClosed
-                        is HostSessionItem.Screen ->
-                            if (item.isConnecting) s.connStatusConnecting else s.hostsActive
-                    }
-                val statusColor =
-                    when (item) {
-                        is HostSessionItem.Terminal ->
-                            when (item.controller.status) {
-                                ConnStatus.CONNECTED -> StatusColors.Connected
-                                ConnStatus.CONNECTING, ConnStatus.AUTH -> StatusColors.Warning
-                                else -> StatusColors.Neutral
-                            }
-                        is HostSessionItem.Sftp ->
-                            if (item.session !=
-                                null
-                            ) {
-                                StatusColors.Connected
-                            } else {
-                                StatusColors.Neutral
-                            }
-                        is HostSessionItem.Screen ->
-                            if (item.isConnecting) StatusColors.Warning else StatusColors.Connected
+                val (statusLabel, statusColor) =
+                    when {
+                        item.isConnected -> s.hostsActive to StatusColors.Connected
+                        item.isConnecting -> s.connStatusConnecting to StatusColors.Warning
+                        else -> s.connStatusClosed to StatusColors.Neutral
                     }
                 when (item) {
+                    is HostSessionItem.ReadOnly ->
+                        DropdownMenuItem(
+                            text = { Text("${s.hostsActionHerdrApp} · ${s.workspace.readOnly}") },
+                            trailingIcon = {
+                                Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                            },
+                            onClick = {
+                                open = false
+                                onOpenWorkspace()
+                            },
+                        )
                     is HostSessionItem.Terminal ->
                         DropdownMenuItem(
                             text = {

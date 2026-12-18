@@ -160,6 +160,10 @@ class SessionManager(
                 createdAt = entry.createdAt.takeIf { it > 0L } ?: Clock.System.now().toEpochMilliseconds(),
             ).also {
                 it.onSystemDetected = onSystemDetected
+                if (it.launchHerdrApp) {
+                    it.herdrAppAddress = entry.herdrAddress?.takeIf(::validHerdrAddress)
+                    it.onHerdrSelectionChanged = ::persist
+                }
                 sessions.add(it)
             }
         }
@@ -191,6 +195,7 @@ class SessionManager(
                     launchHerdr = it.launchMode == TerminalLaunchMode.HERDR,
                     createdAt = it.createdAt,
                     launchHerdrApp = it.launchMode == TerminalLaunchMode.HERDR_APP,
+                    herdrAddress = if (it.launchHerdrApp) it.herdrAppAddress else null,
                 )
             },
         )
@@ -224,6 +229,7 @@ class SessionManager(
                 strings = strings,
             )
         controller.onSystemDetected = onSystemDetected
+        if (controller.launchHerdrApp) controller.onHerdrSelectionChanged = ::persist
         sessions.add(controller)
         persist()
         return controller

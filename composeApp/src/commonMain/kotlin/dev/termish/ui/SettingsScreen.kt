@@ -107,6 +107,7 @@ fun SettingsScreen(
     subPage: SettingsSubPage? = null,
     /** 打开/关闭二级页（null = 关闭）。 */
     onOpenSub: (SettingsSubPage?) -> Unit = {},
+    onHostsImported: () -> Unit = {},
     /** tab 内嵌模式下不显示返回箭头。 */
     showBack: Boolean = false,
     onBack: (() -> Unit)? = null,
@@ -410,6 +411,7 @@ fun SettingsScreen(
                             backupStatus =
                                 res.fold(
                                     onSuccess = { (h, sn) ->
+                                        if (h > 0) onHostsImported()
                                         if (isZh) "已合并 $h 台主机、$sn 条快捷命令" else "Merged $h hosts, $sn snippets"
                                     },
                                     onFailure = {

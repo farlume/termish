@@ -28,17 +28,23 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.runner.RunWith
@@ -1325,6 +1331,128 @@ class TerminalControllerTest {
         c.destroy()
     }
 
+    private class ReadOnlySsh(
+        val callbacks: SshCallbacks,
+    ) : SshSession by FakeSsh() {
+        val closed = CompletableDeferred<Unit>()
+
+        override fun connectAuthOnly() = SessionInfo("SSH-2.0-fake", null, "kex")
+
+        // sshj 的 isActive() 要求 shell 已打开；只读通道没有 shell。
+        override fun isActive() = false
+
+        override fun close() {
+            closed.complete(Unit)
+        }
+    }
+
+    @Test
+    fun workspaceKeepsOtherHostsWhenOneBecomesATerminalOrChanges() =
+        runBlocking {
+            val saved = HerdrCoreManager.sessionFactory
+            val workspace = WorkspaceState(this)
+            val studio = host()
+            val nas = studio.copy(id = "nas", hostname = "nas.local")
+            val hosts = listOf(studio, nas)
+            val repo = repo()
+            HerdrCoreManager.sessionFactory = { _, cb -> ReadOnlySsh(cb) }
+            try {
+                hosts.forEach { workspace.connect(it, repo, { null }, { true }) }
+                val first = workspace.control(studio) as ReadOnlySsh
+                val second = workspace.control(nas) as ReadOnlySsh
+                val rows = listOf(HerdrTerminalItem("t1", "zsh", "/tmp", "live", "a / one"))
+                workspace.update(studio, first, rows)
+                val snapshot = WorkspaceSnapshot()
+                workspace.snapshots[nas.id] = snapshot
+                workspace.reconcile(hosts, emptyList())
+                assertTrue(first === workspace.source(studio, emptyList()))
+                assertTrue(second === workspace.source(nas, emptyList()))
+                workspace.reconcile(hosts, listOf(studio))
+                assertNull(workspace.control(studio))
+                assertEquals(rows, workspace.snapshots[studio.id]?.items)
+                assertEquals(0L, workspace.refreshIn(studio, first))
+                withTimeout(3_000) { first.closed.await() }
+                val renamed = nas.copy(name = "Home", lastConnectedAt = 1)
+                workspace.reconcile(listOf(studio, renamed), listOf(studio))
+                assertTrue(second === workspace.source(renamed, emptyList()))
+                assertTrue(snapshot === workspace.snapshots[nas.id])
+                assertFalse(second.closed.isCompleted)
+
+                val moved = nas.copy(port = 2222)
+                assertNull(workspace.control(moved))
+                workspace.reconcile(listOf(studio, moved), listOf(studio))
+                assertNull(workspace.control(nas))
+                withTimeout(3_000) { second.closed.await() }
+            } finally {
+                workspace.dispose()
+                HerdrCoreManager.sessionFactory = saved
+            }
+        }
+
+    @Test
+    fun workspaceIgnoresStaleDisconnectAndHandlesRemoteClose() =
+        runBlocking {
+            val saved = HerdrCoreManager.sessionFactory
+            val workspace = WorkspaceState(this)
+            val a = host()
+            val b = a.copy(id = "b")
+            val repo = repo()
+            HerdrCoreManager.sessionFactory = { _, cb -> ReadOnlySsh(cb) }
+            try {
+                workspace.connect(a, repo, { null }, { true })
+                workspace.connect(b, repo, { null }, { true })
+                val old = workspace.control(a) as ReadOnlySsh
+                val other = workspace.control(b) as ReadOnlySsh
+                workspace.release(a.id)
+                workspace.connect(a, repo, { null }, { true })
+                val current = workspace.control(a) as ReadOnlySsh
+                old.callbacks.onClosed(null)
+                yield()
+                assertTrue(current === workspace.control(a))
+                current.callbacks.onClosed(null)
+                yield()
+                assertNull(workspace.control(a))
+                assertTrue(workspace.snapshots[a.id]?.failure != null)
+                assertTrue(other === workspace.control(b))
+                workspace.dispose()
+                withTimeout(3_000) { other.closed.await() }
+            } finally {
+                workspace.dispose()
+                HerdrCoreManager.sessionFactory = saved
+            }
+        }
+
+    @Test
+    fun workspaceDisconnectDuringAuthenticationDoesNotResurrectConnection() =
+        runBlocking {
+            val saved = HerdrCoreManager.sessionFactory
+            val workspace = WorkspaceState(this)
+            val started = CompletableDeferred<ReadOnlySsh>()
+            val proceed = CountDownLatch(1)
+            val host = host()
+            HerdrCoreManager.sessionFactory = { _, cb ->
+                ReadOnlySsh(cb).also {
+                    started.complete(it)
+                    check(proceed.await(5, TimeUnit.SECONDS))
+                }
+            }
+            try {
+                val connecting = launch { workspace.connect(host, repo(), { null }, { true }) }
+                val opened = withTimeout(3_000) { started.await() }
+                workspace.release(host.id)
+                proceed.countDown()
+                connecting.join()
+                assertTrue(opened.closed.isCompleted)
+                assertNull(workspace.control(host))
+                assertNull(workspace.snapshots[host.id])
+                assertNull(workspace.connecting)
+            } finally {
+                proceed.countDown()
+                workspace.dispose()
+                HerdrCoreManager.sessionFactory = saved
+            }
+        }
+
     @Test
     fun herdrCoreManagerInvalidateAllClosesCachedSessionAndForcesReconnect() {
         val origFactory = HerdrCoreManager.sessionFactory
@@ -1940,10 +2068,116 @@ class TerminalControllerTest {
             ctrl.setPendingHerdrAppAddress("t4b")
             ctrl.syncHerdrAppTerminals(listOf(otherPane))
             assertNull(ctrl.herdrAppAddress)
+            assertTrue(ctrl.herdrNeedsSelection)
+            assertEquals("", ctrl.herdrAppSpace)
+            assertEquals("", ctrl.herdrAppTab)
+            ctrl.syncHerdrAppTerminals(listOf(otherPane))
+            assertEquals("", ctrl.herdrAppSpace)
+            ctrl.setPendingHerdrAppAddress(otherPane.address)
+            ctrl.syncHerdrAppTerminals(listOf(otherPane))
+            assertFalse(ctrl.herdrNeedsSelection)
             assertEquals("termish-workspace", ctrl.herdrAppSpace)
             assertEquals("1", ctrl.herdrAppTab)
         } finally {
             ctrl.destroy()
         }
     }
+
+    @Test
+    fun workspaceReuseIsBoundToLiveConnectionTargetAndRefreshInterval() =
+        runBlocking {
+            val clock = TestTimeSource()
+            val state = WorkspaceState(this, clock)
+            val host = host()
+            val source = FakeSsh()
+            val item = HerdrTerminalItem("t1", "zsh", "/tmp", "live", "p / a", spaceId = "s1", tabId = "a")
+            val target = WorkspaceTarget(host, item)
+            state.update(host, source, listOf(item, item.copy(address = "-x"), item))
+            state.rememberPreview(target, source, "output")
+            clock += 700.milliseconds
+            assertEquals(WORKSPACE_REFRESH_MS - 700, state.refreshIn(host, source))
+            assertTrue(state.canReuse(target, source, fromPreview = false))
+            assertFalse(state.canReuse(target, source, fromPreview = true))
+            assertFalse(state.canReuse(target, FakeSsh(), false))
+            assertFalse(state.canReuse(target.copy(host = host.copy(port = 2222)), source, false))
+            val moved = target.copy(item = item.copy(tabId = "b"))
+            assertFalse(state.canReuse(moved, source, false))
+            assertNull(state.previewText(moved, source))
+            assertNull(state.previewText(target, FakeSsh()))
+            assertEquals("output", state.previewText(target, source))
+            clock += WORKSPACE_REFRESH_MS.milliseconds
+            assertEquals(0L, state.refreshIn(host, source))
+            assertFalse(state.canReuse(target, source, false))
+            assertTrue(state.canReuse(target, source, fromPreview = false, alreadyAttached = true))
+            assertFalse(state.canReuse(target, source, fromPreview = true, alreadyAttached = true))
+            assertNull(state.previewText(target, source))
+            assertEquals(listOf(item), state.snapshots[host.id]?.items)
+            state.update(host, source, listOf(item))
+            state.rememberPreview(target, source, "updated")
+            state.reconcile(listOf(host), emptyList())
+            assertNull(state.snapshots[host.id])
+            assertNull(state.previewText(target, source))
+        }
+
+    @Test
+    fun workspaceClickJoinsOngoingRefreshEvenIfListLeavesComposition() =
+        runBlocking {
+            val calls = AtomicInteger()
+            val state = WorkspaceState(this)
+            val ssh =
+                FakeSsh(commandHandler = { command ->
+                    calls.incrementAndGet()
+                    if ("hc connect" in command) "" else """{"terminals":[{"address":"t1"}]}"""
+                })
+            val poll = async(start = CoroutineStart.UNDISPATCHED) { state.inspect(ssh) }
+            val click = async(start = CoroutineStart.UNDISPATCHED) { state.inspect(ssh) }
+            poll.cancel()
+            assertEquals("t1", click.await().single().address)
+            assertEquals(2, calls.get())
+            state.inspect(ssh)
+            assertEquals(4, calls.get())
+            state.dispose()
+        }
+
+    @Test
+    fun workspacePreviewUsesAuthOnlyChannelWithoutOpeningAnotherSsh() =
+        runBlocking {
+            val calls = mutableListOf<String>()
+            val source =
+                object : SshSession by FakeSsh(commandHandler = { command ->
+                    calls.add(command)
+                    """{"text":"preview"}"""
+                }) {
+                    override fun isActive() = false
+                }
+            val saved = HerdrCoreManager.sessionFactory
+            HerdrCoreManager.sessionFactory = { _, _ -> error("unexpected SSH handshake") }
+            try {
+                assertEquals("preview", HerdrCoreManager.readTerminal(host(), repo(), "t1", activeSession = source).getOrThrow())
+                assertTrue(calls.single().contains("hc read"))
+            } finally {
+                HerdrCoreManager.sessionFactory = saved
+            }
+        }
+
+    @Test
+    fun workspaceInspectionOnlyReadsAndNeverAttachesOrRepairsTheLayout() =
+        runBlocking {
+            val commands = mutableListOf<String>()
+            val fake =
+                FakeSsh(commandHandler = { cmd ->
+                    commands.add(cmd)
+                    if ("hc connect" in cmd) {
+                        ""
+                    } else {
+                        """{"terminals":[{"address":"t1","where":"project / shell"},{"address":"t1"},{"address":"-x"}]}"""
+                    }
+                })
+            assertEquals(listOf("t1"), HerdrCoreManager.inspectTerminals(fake).map { it.address })
+            assertEquals(2, commands.size)
+            assertTrue(commands.first().contains("doc.get") && commands.first().contains("terminal.list"))
+            assertTrue(commands.last().contains("hc ls --json"))
+            assertTrue(commands.none { "doc.set" in it || "attach" in it || "hc run" in it || "terminal.label" in it })
+            assertTrue(fake.sent.isEmpty())
+        }
 }

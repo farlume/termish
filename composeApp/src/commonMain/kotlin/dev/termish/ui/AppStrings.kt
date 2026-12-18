@@ -17,6 +17,7 @@ class AppStrings(
     // 底栏
     val appTabHosts: String,
     val appTabConnections: String,
+    val workspace: WorkspaceStrings,
     val appTabSettings: String,
     // 主机列表
     val hostsAdd: String,
@@ -651,6 +652,7 @@ private val EnStrings =
     AppStrings(
         appTabHosts = "Hosts",
         appTabConnections = "Connections",
+        workspace = workspaceEnglish,
         appTabSettings = "Settings",
         hostsAdd = "Add host",
         hostsSearch = "Search hosts / tags / users",
@@ -1118,6 +1120,7 @@ private val ZhStrings =
     AppStrings(
         appTabHosts = "主机",
         appTabConnections = "连接",
+        workspace = workspaceChinese,
         appTabSettings = "设置",
         hostsAdd = "添加主机",
         hostsSearch = "搜索主机 / 标签 / 用户",
@@ -1175,7 +1178,7 @@ private val ZhStrings =
         sftpAudioForward = "快进 10 秒",
         sftpAudioSpeed = "播放倍速",
         sftpPreviewZoom = "切换适配 / 原始大小",
-        hostsActive = "Active",
+        hostsActive = "已连接",
         hostsConnected = "已连接",
         hostsModeSsh = "ssh",
         hostsModeMosh = "mosh",

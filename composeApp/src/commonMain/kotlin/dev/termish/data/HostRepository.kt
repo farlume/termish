@@ -233,6 +233,7 @@ class HostRepository(
         val launchHerdr: Boolean = false,
         val createdAt: Long = 0L,
         val launchHerdrApp: Boolean = false,
+        val herdrAddress: String? = null,
     )
 
     private val recentSessionsKey = "termish.recent_sessions.v2"

@@ -149,9 +149,13 @@ fun HerdrInlineStatusBar(
     isSwitchOpen: Boolean = false,
     sizeMismatch: Boolean = false,
     onFit: () -> Unit = {},
+    host: Host,
+    hosts: List<Host>,
+    onWorkspace: (Host?) -> Unit,
     onSwitch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val w = LocalAppStrings.current.workspace
     val palette = rememberHerdrPalette(theme)
     val mono = monospaceFontFamily()
     Column(modifier.fillMaxWidth().background(palette.barBg)) {
@@ -169,7 +173,7 @@ fun HerdrInlineStatusBar(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "switch",
+                        text = w.sessions,
                         color = palette.primaryText,
                         style = MaterialTheme.typography.labelLarge,
                         fontFamily = mono,
@@ -178,62 +182,65 @@ fun HerdrInlineStatusBar(
                     )
                 }
             } else {
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .padding(horizontal = Spacing.Md, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                WorkspaceHostMenu(hosts, host, Modifier.weight(1f), onWorkspace) { show ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = show)
+                            .padding(horizontal = Spacing.Md, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(Spacing.Sm)
-                                .clip(CircleShape)
-                                .background(herdrStatusDotColor(activeStatus, palette)),
-                        )
-                        Spacer(Modifier.width(Spacing.Sm))
-                        Text(
-                            text = spaceName,
-                            color = palette.primaryText,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = mono,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (tabName.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(Spacing.Sm)
+                                    .clip(CircleShape)
+                                    .background(herdrStatusDotColor(activeStatus, palette)),
+                            )
                             Spacer(Modifier.width(Spacing.Sm))
                             Text(
-                                text = tabName,
-                                color = palette.secondaryText,
+                                text = spaceName,
+                                color = palette.primaryText,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = mono,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (tabName.isNotEmpty()) {
+                                Spacer(Modifier.width(Spacing.Sm))
+                                Text(
+                                    text = tabName,
+                                    color = palette.secondaryText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = mono,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (summary.total > 0 || host.displayName.isNotBlank()) {
+                            val summaryColor =
+                                when {
+                                    summary.blocked > 0 -> StatusColors.Warning
+                                    summary.error > 0 -> StatusColors.Error
+                                    summary.working > 0 -> StatusColors.Connected
+                                    else -> palette.secondaryText
+                                }
+                            Text(
+                                text = listOf("${host.displayName} ▾", w.summary(summary)).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = summaryColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = mono,
+                                fontWeight = if (summary.hasAlert || summary.hasWorking) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                    if (summary.label.isNotEmpty()) {
-                        val summaryColor =
-                            when {
-                                summary.blocked > 0 -> StatusColors.Warning
-                                summary.error > 0 -> StatusColors.Error
-                                summary.working > 0 -> StatusColors.Connected
-                                else -> palette.secondaryText
-                            }
-                        Text(
-                            text = summary.label,
-                            color = summaryColor,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = mono,
-                            fontWeight = if (summary.hasAlert || summary.hasWorking) FontWeight.Medium else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
@@ -253,7 +260,7 @@ fun HerdrInlineStatusBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "fit",
+                        text = w.fit,
                         color = StatusColors.Warning,
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = mono,
@@ -277,7 +284,7 @@ fun HerdrInlineStatusBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (isSwitchOpen) "close ×" else "switch",
+                    text = if (isSwitchOpen) w.close else w.switch,
                     color = if (isSwitchOpen) palette.danger else palette.accent,
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = mono,
@@ -290,7 +297,7 @@ fun HerdrInlineStatusBar(
     }
 }
 
-private data class NewTerminalTarget(
+internal data class NewTerminalTarget(
     val fixedSpaceName: String?,
     val fixedSpaceId: String?,
     val initialCwd: String,
@@ -322,6 +329,7 @@ fun HerdrSpacesScreen(
     val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val w = LocalAppStrings.current.workspace
     val palette = rememberHerdrPalette(theme)
     val mono = monospaceFontFamily()
 
@@ -333,7 +341,6 @@ fun HerdrSpacesScreen(
     var selectedSpace by remember(host.id) { mutableStateOf<String?>(null) }
     var pendingKill by remember { mutableStateOf<HerdrTerminalItem?>(null) }
     var newDialogTarget by remember { mutableStateOf<NewTerminalTarget?>(null) }
-    var newCmd by remember { mutableStateOf("") }
 
     fun applyTerminals(list: List<HerdrTerminalItem>) {
         terminals = list
@@ -406,7 +413,7 @@ fun HerdrSpacesScreen(
                                                 }
                                             },
                                         ) {
-                                            Text("一键安装 herdr-core")
+                                            Text(w.install)
                                         }
                                     }
                                     OutlinedButton(onClick = { refresh() }) {
@@ -440,12 +447,12 @@ fun HerdrSpacesScreen(
                                 .padding(vertical = Spacing.Xs),
                         ) {
                             if (agents.isNotEmpty()) {
-                                SwitchSectionHeader(title = "agents", palette = palette, mono = mono)
+                                SwitchSectionHeader(title = "Agents", palette = palette, mono = mono)
                                 agents.forEach { item ->
                                     val multiInSpace = (agentCountBySpace[item.spaceName] ?: 0) > 1
                                     SwitchTerminalRow(
                                         title = if (multiInSpace) "${item.spaceName} · ${item.tabName}" else item.spaceName,
-                                        subtitle = "${item.effectiveStatus} · ${item.agent}",
+                                        subtitle = "${w.status(item.effectiveStatus)} · ${item.agent}",
                                         status = item.effectiveStatus,
                                         selected = item.address == activeAddress,
                                         palette = palette,
@@ -457,15 +464,14 @@ fun HerdrSpacesScreen(
                                 }
                             }
 
-                            SwitchSectionHeader(title = "spaces", palette = palette, mono = mono)
+                            SwitchSectionHeader(title = w.projects, palette = palette, mono = mono)
                             SwitchActionRow(
-                                label = "+ new workspace",
+                                label = "+ ${w.newProject}",
                                 color = palette.accent,
                                 palette = palette,
                                 mono = mono,
                                 onClick = {
                                     if (spawning) return@SwitchActionRow
-                                    newCmd = ""
                                     newDialogTarget =
                                         NewTerminalTarget(
                                             fixedSpaceName = null,
@@ -481,7 +487,7 @@ fun HerdrSpacesScreen(
                                     if (items.size == 1) {
                                         "${lead.agent} · ${lead.tabName}"
                                     } else {
-                                        "${lead.agent} · ${items.size} tabs"
+                                        "${lead.agent} · ${items.size} ${w.sessions}"
                                     }
                                 SwitchSpaceRow(
                                     name = spaceName,
@@ -501,19 +507,18 @@ fun HerdrSpacesScreen(
 
                             if (effectiveSpace != null) {
                                 SwitchSectionHeader(
-                                    title = "tabs",
+                                    title = w.sessions,
                                     trailing = effectiveSpace,
                                     palette = palette,
                                     mono = mono,
                                 )
                                 SwitchActionRow(
-                                    label = "+ new tab",
+                                    label = "+ ${w.newSession}",
                                     color = palette.accent,
                                     palette = palette,
                                     mono = mono,
                                     onClick = {
                                         if (spawning) return@SwitchActionRow
-                                        newCmd = ""
                                         newDialogTarget =
                                             NewTerminalTarget(
                                                 fixedSpaceName = effectiveSpace,
@@ -526,7 +531,7 @@ fun HerdrSpacesScreen(
                                 activeSpaceItems.forEach { item ->
                                     SwitchTerminalRow(
                                         title = item.tabName,
-                                        subtitle = "${item.agent} · ${item.effectiveStatus}",
+                                        subtitle = "${item.agent} · ${w.status(item.effectiveStatus)}",
                                         status = item.effectiveStatus,
                                         selected = item.address == activeAddress,
                                         palette = palette,
@@ -538,9 +543,9 @@ fun HerdrSpacesScreen(
                                 }
                             }
 
-                            SwitchSectionHeader(title = "actions", palette = palette, mono = mono)
+                            SwitchSectionHeader(title = w.actions, palette = palette, mono = mono)
                             SwitchMenuRow(
-                                label = "refresh",
+                                label = w.refresh,
                                 icon = {
                                     Icon(
                                         Icons.Filled.Refresh,
@@ -554,7 +559,7 @@ fun HerdrSpacesScreen(
                                 onClick = { refresh(silent = false) },
                             )
                             SwitchMenuRow(
-                                label = "reattach",
+                                label = w.reattach,
                                 icon = null,
                                 palette = palette,
                                 mono = mono,
@@ -574,7 +579,7 @@ fun HerdrSpacesScreen(
     pendingKill?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingKill = null },
-            title = { Text("${s.terminalCloseTabTitle} ${target.spaceName} · ${target.tabName}") },
+            title = { Text("${w.endRemote} ${target.spaceName} · ${target.tabName}") },
             text = {
                 Text("${target.agent} (${target.effectiveStatus})")
             },
@@ -614,117 +619,75 @@ fun HerdrSpacesScreen(
     }
 
     newDialogTarget?.let { target ->
-        val fixedSpace = target.fixedSpaceName
-        val fixedSpaceId = target.fixedSpaceId
-        val initialCwd = target.initialCwd
-        val initialTab = target.initialTab
-        var spaceInput by remember(fixedSpace, initialCwd) { mutableStateOf(fixedSpace.orEmpty()) }
-        var tabInput by remember(initialTab) { mutableStateOf(initialTab) }
-        var cwdInput by remember(initialCwd) { mutableStateOf(initialCwd) }
-        AlertDialog(
-            onDismissRequest = { newDialogTarget = null },
-            title = {
-                Text(if (fixedSpace != null) "在 $fixedSpace 新建 Tab" else "新建 Workspace")
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Sm)) {
-                    if (fixedSpace == null) {
-                        OutlinedTextField(
-                            value = spaceInput,
-                            onValueChange = { spaceInput = it },
-                            label = { Text("空间名（留空默认取目录名）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = tabInput,
-                            onValueChange = { tabInput = it },
-                            label = { Text("Tab 名称") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = cwdInput,
-                        onValueChange = { cwdInput = it },
-                        label = { Text("目录") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = newCmd,
-                        onValueChange = { newCmd = it },
-                        label = { Text("启动命令（留空默认系统 Shell）") },
-                        placeholder = { Text("bash / zsh / pi / codex / claude") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !spawning,
-                    onClick = {
-                        if (spawning) return@TextButton
-                        spawning = true
-                        val reqCwd = cwdInput
-                        val reqCmd = newCmd
-                        val reqSpace = fixedSpace ?: spaceInput
-                        val reqTab = tabInput
-                        val reqSpaceId = fixedSpaceId
-                        newDialogTarget = null
-                        scope.launch {
-                            try {
-                                HerdrCoreManager
-                                    .spawnTerminal(
-                                        host = host,
-                                        repository = repository,
-                                        cwd = reqCwd,
-                                        command = reqCmd,
-                                        spaceName = reqSpace,
-                                        tabName = reqTab,
-                                        targetSpaceId = reqSpaceId,
-                                        activeSession = activeSessionProvider(),
-                                        onAuthPrompt = onAuthPrompt,
-                                    ).onSuccess { spawned ->
-                                        applyTerminals(spawned.terminals)
-                                        val created = spawned.createdItem
-                                        if (created != null) {
-                                            selectedSpace = created.spaceName
-                                            onAttach(created, false)
-                                        } else {
-                                            val targetSpace =
-                                                reqSpace
-                                                    .trim()
-                                                    .ifEmpty {
-                                                        reqCwd
-                                                            .trim()
-                                                            .trimEnd('/')
-                                                            .substringAfterLast('/')
-                                                            .ifEmpty { "~" }
-                                                    }
-                                            if (spawned.terminals.any { it.spaceName == targetSpace }) {
-                                                selectedSpace = targetSpace
-                                            }
-                                        }
-                                    }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
-                            } finally {
-                                spawning = false
+        NewHerdrSessionDialog(host, target, spawning, onDismiss = { newDialogTarget = null }) { space, tab, cwd, command ->
+            if (spawning) return@NewHerdrSessionDialog
+            spawning = true
+            newDialogTarget = null
+            scope.launch {
+                try {
+                    HerdrCoreManager
+                        .spawnTerminal(
+                            host,
+                            repository,
+                            cwd,
+                            command,
+                            space,
+                            tab,
+                            target.fixedSpaceId,
+                            activeSessionProvider(),
+                            onAuthPrompt,
+                        ).onSuccess { result ->
+                            applyTerminals(result.terminals)
+                            result.createdItem?.let { created ->
+                                selectedSpace = created.spaceName
+                                onAttach(created, false)
                             }
-                        }
-                    },
-                ) {
-                    Text(s.terminalConfirm)
+                        }.onFailure { snackbar.showSnackbar(it.message ?: s.workspace.unavailable) }
+                } finally {
+                    spawning = false
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { newDialogTarget = null }) {
-                    Text(s.terminalCancel)
-                }
-            },
-        )
+            }
+        }
     }
+}
+
+@Composable
+internal fun NewHerdrSessionDialog(
+    host: Host,
+    target: NewTerminalTarget,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String, String) -> Unit,
+) {
+    val s = LocalAppStrings.current
+    val w = s.workspace
+    var space by remember(target) { mutableStateOf(target.fixedSpaceName.orEmpty()) }
+    var tab by remember(target) { mutableStateOf(target.initialTab) }
+    var cwd by remember(target) { mutableStateOf(target.initialCwd) }
+    var command by remember(target) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (target.fixedSpaceName == null) w.newProject else w.newSession) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.Sm)) {
+                Text(
+                    listOfNotNull(host.displayName, target.fixedSpaceName).joinToString(" / "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (target.fixedSpaceName == null) {
+                    OutlinedTextField(space, { space = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(w.projectName) })
+                }
+                OutlinedTextField(tab, { tab = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(w.sessionName) })
+                OutlinedTextField(cwd, { cwd = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(w.directory) })
+                OutlinedTextField(command, { command = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(w.command) })
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && cwd.isNotBlank(), onClick = { onCreate(space, tab, cwd, command) }) { Text(w.create) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.terminalCancel) } },
+    )
 }
 
 @Composable

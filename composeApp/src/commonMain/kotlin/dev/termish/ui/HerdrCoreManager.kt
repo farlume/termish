@@ -2,9 +2,7 @@ package dev.termish.ui
 
 import dev.termish.data.Host
 import dev.termish.data.HostRepository
-import dev.termish.data.SECRET_SERVICE
-import dev.termish.data.SecretStore
-import dev.termish.data.secretAccountFor
+import dev.termish.data.resolveCredentials
 import dev.termish.ssh.AuthPrompt
 import dev.termish.ssh.CommandOutput
 import dev.termish.ssh.HostKeyInfo
@@ -260,7 +258,7 @@ object HerdrCoreManager {
             "    exit 0\n" +
             "  fi\n" +
             "  ADDR=\$(cat \"\$TARGET\" 2>/dev/null)\n" +
-            "  if [ -z \"\$ADDR\" ]; then\n" +
+            "  if [ -z \"\$ADDR\" ] && [ -z \"\$INIT_ADDR\" ]; then\n" +
             "    ADDR=\$(hc ls --json 2>/dev/null | grep -o '\"address\":\"[^\"]*\"' | head -n1 | cut -d'\"' -f4)\n" +
             "    [ -n \"\$ADDR\" ] && printf '%s' \"\$ADDR\" > \"\$TARGET\"\n" +
             "  fi\n" +
@@ -564,10 +562,19 @@ object HerdrCoreManager {
     ): Result<String> {
         val safe = address.replace(Regex("[^A-Za-z0-9._:-]"), "")
         val cmd = "$PATH_PREFIX; hc read --json --lines $lines '$safe'"
-        return runRemote(host, repository, cmd, timeoutMs = 15_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt).mapCatching { out ->
+        // 工作区传入的已认证通道可能没有 PTY。直接读取，避免预览时另开 SSH、重复认证。
+        val response =
+            if (activeSession != null) {
+                withContext(ioDispatcher()) {
+                    runCatching { checkNotNull(activeSession.runCommandDetailed(cmd, 15_000)).stdout }
+                }
+            } else {
+                runRemote(host, repository, cmd, timeoutMs = 15_000, onAuthPrompt = onAuthPrompt)
+            }
+        return response.mapCatching { out ->
             val start = out.indexOf('{')
             val end = out.lastIndexOf('}')
-            if (start < 0 || end < start) return@mapCatching ""
+            check(start >= 0 && end >= start) { "hc read" }
             json.decodeFromString<HcReadResponse>(out.substring(start, end + 1)).text
         }
     }
@@ -841,14 +848,20 @@ object HerdrCoreManager {
         return runRemote(host, repository, cmd, timeoutMs = 120_000, activeSession = activeSession, onAuthPrompt = onAuthPrompt)
     }
 
-    private suspend fun openAuthOnlySession(
+    // 页面已销毁时，其协程作用域可能已取消，关 socket 仍应执行。
+    internal fun closeAuthOnlySession(session: SshSession) {
+        cleanupScope.launch { runCatching { session.close() } }
+    }
+
+    internal suspend fun openAuthOnlySession(
         host: Host,
         repository: HostRepository,
         onAuthPrompt: (suspend (AuthPrompt) -> List<String>?)? = null,
+        confirmHost: ((HostKeyInfo) -> Boolean)? = null,
+        onSessionClosed: ((SshSession) -> Unit)? = null,
     ): SshSession {
         val settings = repository.loadSettings()
-        val password = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "password"))
-        val privateKey = SecretStore.get(SECRET_SERVICE, secretAccountFor(host.id, "privateKey"))
+        val (password, privateKey) = resolveCredentials(host)
         val conn =
             SshConnection(
                 host = host.hostname,
@@ -871,6 +884,7 @@ object HerdrCoreManager {
 
                 override fun onClosed(reason: String?) {
                     val closed = createdSession ?: return
+                    if (onSessionClosed != null) return onSessionClosed(closed)
                     cleanupScope.launch {
                         sessionsLock.withLock {
                             if (sessions[host.id] === closed) sessions.remove(host.id)
@@ -881,20 +895,46 @@ object HerdrCoreManager {
                 override suspend fun onPrompt(prompt: AuthPrompt): List<String>? = onAuthPrompt?.invoke(prompt)
 
                 override fun verifyHostKey(hostKey: HostKeyInfo): Boolean {
+                    if (confirmHost != null) return confirmHost(hostKey)
                     val known =
                         repository.getHost(host.id)?.knownHostFingerprint
                             ?: host.knownHostFingerprint
-                    return known == null || known == hostKey.fingerprintSha256
+                    return known == hostKey.fingerprintSha256 || (known == null && !settings.verifyHostKeyOnFirstUse)
                 }
             }
         val session: SshSession = sessionFactory(conn, callbacks)
         createdSession = session
-        session.connectAuthOnly() ?: run {
+        try {
+            checkNotNull(session.connectAuthOnly()) { "SSH auth-only session unavailable" }
+        } catch (e: Throwable) {
             runCatching { session.close() }
-            error("SSH auth-only session unavailable")
+            throw e
         }
         return session
     }
+
+    /** 工作区浏览绝不补录桌面布局、重试认证、发起新连接或触发 attach。 */
+    internal suspend fun inspectTerminals(session: SshSession): List<HerdrTerminalItem> =
+        withContext(ioDispatcher()) {
+            val command =
+                hcRpcCommand(
+                    listOf(HerdrAppDocument.docGetRequest(1), HerdrAppDocument.terminalListRequest(2)),
+                )
+            val raw = session.runCommandDetailed(command, 10_000)?.stdout ?: error("SSH")
+            if (raw.contains("HC_MISSING")) error("HC_MISSING")
+            val responses = HerdrAppDocument.parseRpcResponses(raw)
+            val doc = HerdrAppDocument.parseDocSnapshot(responses[1])
+            val records = HerdrAppDocument.parseTerminalListResponse(responses[2])
+            val rows =
+                if (doc != null && records != null) {
+                    HerdrAppDocument.mergeTerminals(doc.value, records)
+                } else {
+                    val legacy = session.runCommandDetailed("$PATH_PREFIX; hc ls --json", 10_000)
+                    check(legacy != null && legacy.stdout.contains("\"terminals\"")) { "hc ls" }
+                    parseHcListJson(legacy.stdout)
+                }
+            rows.filter { validHerdrAddress(it.address) }.distinctBy { it.address }
+        }
 
     private suspend fun runRemote(
         host: Host,

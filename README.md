@@ -47,6 +47,11 @@
    task, follow its output, upload a screenshot or file when useful, inspect the
    result through the remote-screen window, then return to the terminal.
 
+If you already use Herdr App, open **Workspace → Herdr App** and connect a
+host. Filter by host or search for a session. Tap the eye icon to preview
+output before taking over. **Workspace → Connections** lists open sessions
+and lets you disconnect them individually.
+
 For Mosh, choose **Mosh** in the host's connection settings. The remote needs
 `mosh-server` and a reachable UDP port; Termish offers guided installation when
 the server is missing. Use a startup command such as `tmux new -A -s main` when

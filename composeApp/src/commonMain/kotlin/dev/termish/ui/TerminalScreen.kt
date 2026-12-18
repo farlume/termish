@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1079,7 +1080,7 @@ private fun TerminalBody(
                     // 展开行 3/4 的覆盖高度（展开时 >0；仅键盘弹起时平移生效）
                     (toolbarHeightPx - toolbarBaseHeightPx)
             // 画布四周留出小间距，文字不贴屏幕边缘；行列按内缩后宽度自动重算
-            Box(
+            TerminalCanvas(
                 Modifier
                     .weight(1f)
                     .clipToBounds()
@@ -1839,6 +1840,15 @@ private fun TerminalBody(
             }
         }
     }
+}
+
+// 独立组合边界，避免调试包中画布与全部输入控件内联到同一超大 DEX 方法。
+@Composable
+private fun TerminalCanvas(
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(modifier, content = content)
 }
 
 /**

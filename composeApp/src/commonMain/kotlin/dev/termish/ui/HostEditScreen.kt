@@ -144,7 +144,7 @@ fun HostEditScreen(
                                 jumpHostId = jumpHostId,
                             )
                         onSave(host, password, privateKey)
-                    }) { Text(s.editSave) }
+                    }, enabled = hostname.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535) { Text(s.editSave) }
                 },
             )
         },

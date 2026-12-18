@@ -113,8 +113,18 @@ class TerminalController(
     internal val launchHerdrApp: Boolean get() = launchMode == TerminalLaunchMode.HERDR_APP
 
     /** Herdr App 模式当前附着的 pane 地址（null = 首次进入由远端自动附着首条）。 */
-    var herdrAppAddress by mutableStateOf<String?>(null)
-        internal set
+    internal var onHerdrSelectionChanged: (() -> Unit)? = null
+    var herdrNeedsSelection by mutableStateOf(false)
+        private set
+    private var selectedAddress by mutableStateOf<String?>(null)
+    var herdrAppAddress: String?
+        get() = selectedAddress
+        internal set(value) {
+            if (selectedAddress == value) return
+            if (value != null) herdrNeedsSelection = false
+            selectedAddress = value
+            onHerdrSelectionChanged?.invoke()
+        }
 
     /** Herdr App 状态条当前工作空间名。 */
     var herdrAppSpace by mutableStateOf("")
@@ -169,8 +179,9 @@ class TerminalController(
         herdrAppSpace = item.spaceName
         herdrAppTab = item.tabName
         herdrAppStatus = item.effectiveStatus
-        herdrAppRemoteCols = buffer.cols
-        herdrAppRemoteRows = buffer.rows
+        // 首次进入时画布还未测量，默认 80×24 并非远端尺寸，不能据此触发重附着。
+        herdrAppRemoteCols = if (status == ConnStatus.CONNECTED) buffer.cols else 0
+        herdrAppRemoteRows = if (status == ConnStatus.CONNECTED) buffer.rows else 0
     }
 
     /** 清除当前 Herdr App 选中状态（例如最后一个 pane 已关闭/退出，远端暂无活跃终端）。 */
@@ -188,9 +199,10 @@ class TerminalController(
         herdrAppSummary = summarizeHerdrAgents(terminals)
         val currentAlive = herdrAppAddress?.let { addr -> terminals.firstOrNull { it.address == addr } }
         if (herdrAppAddress != null && currentAlive == null) {
-            herdrAppAddress = null
+            herdrNeedsSelection = true
+            clearHerdrAppSelection()
         }
-        val matched = currentAlive ?: terminals.firstOrNull()
+        val matched = currentAlive ?: terminals.firstOrNull()?.takeUnless { herdrNeedsSelection }
         if (matched != null) {
             herdrAppSpace = matched.spaceName
             herdrAppTab = matched.tabName

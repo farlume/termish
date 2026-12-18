@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [1.8.49] - 2026-12-18
+
+### 新增
+
+- 底部第二个标签页升级为「工作区」。按主机和项目浏览 Herdr App 会话，集中查看等待输入或出错的任务，支持搜索、筛选、新建项目和会话。
+- 点击眼睛图标可只读查看终端输出，确认后再接管。终端顶栏支持切换主机，「全部连接」可管理终端、只读连接、文件管理和远程画面。
+
+### 优化与修复
+
+- 切换主机列表和工作区时保留已连接主机。接管一台主机的会话时，其他主机继续在线。
+- 返回工作区时沿用已有列表、滚动位置和项目折叠状态。再次打开当前 pane 时直接显示终端缓冲，减少重复查询和 SSH 认证。
+- 支持继续上次选择的 Herdr App 会话。预览期间会话已结束时，接管前会提示重新选择。
+- Android 支持服务端允许的 SSH `none` 认证方式，其他主机继续使用已配置的认证方式。
+
 ## [1.8.48] - 2026-12-17
 
 ### 修复
@@ -1033,7 +1047,8 @@
 - 双行功能键工具栏（F1-F12、方向键、sticky CTRL/ALT）
 - 设计系统：zinc 中性色 + emerald 强调色，内置 JetBrains Mono
 
-[Unreleased]: https://github.com/farlume/termish/compare/v1.8.48...HEAD
+[Unreleased]: https://github.com/farlume/termish/compare/v1.8.49...HEAD
+[1.8.49]: https://github.com/farlume/termish/compare/v1.8.48...v1.8.49
 [1.8.48]: https://github.com/farlume/termish/compare/v1.8.47...v1.8.48
 [1.8.47]: https://github.com/farlume/termish/compare/v1.8.46...v1.8.47
 [1.8.46]: https://github.com/farlume/termish/compare/v1.8.45...v1.8.46

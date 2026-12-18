@@ -90,6 +90,8 @@ class SessionManagerTest {
         r.upsertHost(host("a"))
         val m1 = SessionManager(r)
         m1.open(host("a"), autoReconnect = true, launchMode = TerminalLaunchMode.HERDR_APP)
+        m1.sessions.single().setPendingHerdrAppAddress("t2")
+        assertEquals("t2", r.loadRecentTerminalEntries().single().herdrAddress)
         m1.sessions.forEach { it.destroy() }
 
         val m2 = SessionManager(r)
@@ -97,6 +99,9 @@ class SessionManagerTest {
 
         assertEquals(1, m2.sessions.size)
         assertEquals(TerminalLaunchMode.HERDR_APP, m2.sessions.single().launchMode)
+        assertEquals("t2", m2.sessions.single().herdrAppAddress)
+        m2.sessions.single().clearHerdrAppSelection()
+        assertNull(r.loadRecentTerminalEntries().single().herdrAddress)
         m2.sessions.forEach { it.destroy() }
     }
 

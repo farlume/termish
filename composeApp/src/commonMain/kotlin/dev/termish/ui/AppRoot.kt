@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cable
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +99,7 @@ import dev.termish.util.observeAppLifecycle
 import dev.termish.util.observeNetworkChange
 import dev.termish.util.openApplicationSettings
 import dev.termish.util.shouldShowBackgroundProtectionGuide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -105,7 +107,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 
-private enum class HomeTab { HOSTS, CONNECTIONS, SETTINGS }
+private enum class HomeTab { HOSTS, WORKSPACE, SETTINGS }
 
 private fun ScreenStrings.toSessionMessages(): ScreenSessionMessages =
     ScreenSessionMessages(
@@ -259,6 +261,8 @@ fun AppRoot(repository: HostRepository) {
     // 连接错误文案随语言即时切换：SessionManager 跨重组复用，须经 State 取最新值
     val currentStrings = rememberUpdatedState(appStrings)
     val sessionManager = remember { SessionManager(repository, strings = { currentStrings.value }) }
+    val workspace = remember { WorkspaceState(scope) }
+    val workspaceUi = rememberSaveableStateHolder()
 
     LaunchedEffect(notificationPermissionController) {
         notificationPermissionController.refresh { notificationPermissionState = it }
@@ -643,6 +647,12 @@ fun AppRoot(repository: HostRepository) {
         screenSessions.removeAll { it.host.id == host.id }
     }
 
+    fun disconnectHost(host: Host) {
+        workspace.release(host.id)
+        sessionManager.closeAllForHost(host.id)
+        closeScreenForHost(host)
+    }
+
     // 帧率/画质切换：SSH 写远端 relay 配置 → 重建会话生效。
     // userInitiated=false 时保留用户上限，后续稳定窗口可逐级恢复。
     // ⚠️ 档位必须设置在【重建后的新 uiState】上：重建（establishScreen）
@@ -887,6 +897,7 @@ fun AppRoot(repository: HostRepository) {
                 }
             }
         onDispose {
+            workspace.dispose()
             dispose()
             disposeNetwork()
         }
@@ -895,9 +906,8 @@ fun AppRoot(repository: HostRepository) {
     // 全局返回栈：一级页面弹栈回到真实来源；设置二级页回设置；主页非主机 tab 回主机 tab。
     // 子页面若漏拦截返回，根层也只弹一层，不再把目标写死成首页。
     // Herdr App（herdr-core）终端内嵌 switch 浮层状态
-    var herdrAppHost by remember { mutableStateOf<Host?>(null) }
     var herdrSwitchOpen by remember { mutableStateOf(false) }
-    var herdrMirror by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var herdrMirror by remember { mutableStateOf<WorkspaceTarget?>(null) }
     var homeTab by remember { mutableStateOf(HomeTab.HOSTS) }
     var settingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
     val homeHasBackTarget = screen == Screen.Home && (settingsSubPage != null || homeTab != HomeTab.HOSTS)
@@ -913,11 +923,161 @@ fun AppRoot(repository: HostRepository) {
         hosts = repository.listHosts()
     }
 
+    val browsing = screen == Screen.Home && homeTab == HomeTab.WORKSPACE
+    // 切页只影响 WorkspaceScreen 的轮询。新终端可用后，仅替换同一台主机的只读连接。
+    val attachedHosts =
+        sessionManager.sessions
+            .filter { it.launchHerdrApp && it.status == ConnStatus.CONNECTED && it.session?.isActive() == true }
+            .map { it.host }
+    LaunchedEffect(hosts, attachedHosts, workspace.connecting) {
+        workspace.reconcile(hosts, attachedHosts)
+    }
+
+    fun showWorkspace(host: Host?) {
+        workspace.connections = false
+        workspace.query = ""
+        workspace.selectedHost = host?.id
+        homeTab = HomeTab.WORKSPACE
+    }
+
+    suspend fun workspaceAuth(prompt: AuthPrompt): List<String>? {
+        val req = AuthPromptRequest(prompt)
+        withContext(Dispatchers.Main) { sftpAuth = req }
+        return awaitAuthPromptAnswer(req.deferred)
+    }
+
+    fun openWorkspaceHost(host: Host) {
+        herdrSwitchOpen = true
+        openHostTerminal(host, TerminalLaunchMode.HERDR_APP)
+    }
+
+    fun connectWorkspace(host: Host) {
+        // 跳板机只使用完整终端已有的 ProxyJump 路径，不能直连绕过跳板。
+        if (host.jumpHostId != null) {
+            openWorkspaceHost(host)
+            return
+        }
+        scope.launch {
+            workspace.connect(host, repository, ::workspaceAuth) { key ->
+                val known = repository.getHost(host.id)?.knownHostFingerprint
+                if (known == key.fingerprintSha256) return@connect true
+                val accept =
+                    if (known == null && !repository.loadSettings().verifyHostKeyOnFirstUse) {
+                        true
+                    } else {
+                        val req = HostKeyRequest(key, changed = known != null, previousFingerprint = known)
+                        sftpHostKey = req
+                        awaitHostKeyPromptAnswer(req.deferred)
+                    }
+                if (accept) repository.recordHostKey(host.id, key.fingerprintSha256)
+                accept
+            }
+        }
+    }
+
+    fun takeOver(target: WorkspaceTarget) {
+        if (workspace.busy) return
+        if (!validHerdrAddress(target.item.address)) {
+            scope.launch { snackbarHostState.showSnackbar(appStrings.workspace.unavailable) }
+            return
+        }
+        workspace.busy = true
+        val origin = screen
+        val preview = herdrMirror
+        scope.launch {
+            val host = target.host
+            val item = target.item
+            try {
+                val candidates = sessionManager.sessions.filter { it.host.id == host.id && it.launchHerdrApp }
+                val existing =
+                    if (candidates.isEmpty()) {
+                        null
+                    } else {
+                        val signature = sessionManager.signatureFor(host)
+                        candidates.lastOrNull { it.credentialKey == signature }
+                    }
+                val source = workspace.source(host, sessionManager.sessions)
+                // 已附着的 pane 直接显示原缓冲，不再发送 switch 或打断现有 PTY。
+                val resume =
+                    existing != null &&
+                        existing.status == ConnStatus.CONNECTED &&
+                        existing.session === source &&
+                        source != null &&
+                        existing.herdrAppAddress == item.address
+                if (source == null && origin == Screen.Home) error(appStrings.workspace.unavailable)
+                if (source != null && !workspace.canReuse(target, source, fromPreview = preview != null, alreadyAttached = resume)) {
+                    // 从预览接管时只接受点击后获取的列表，避免复用预览前的在途请求。
+                    val latest = if (preview != null) HerdrCoreManager.inspectTerminals(source) else workspace.inspect(source)
+                    if (workspace.source(host, sessionManager.sessions) !== source || herdrMirror != preview) return@launch
+                    workspace.update(host, source, latest)
+                    if (latest.none(target::matches)) {
+                        herdrMirror = null
+                        scope.launch { snackbarHostState.showSnackbar(appStrings.workspace.ended) }
+                        return@launch
+                    }
+                }
+                if (screen != origin || (origin == Screen.Home && (homeTab != HomeTab.WORKSPACE || workspace.connections)) || herdrMirror != preview) return@launch
+                val owner = existing ?: sessionManager.open(host, settings.autoReconnect, TerminalLaunchMode.HERDR_APP) { refreshHosts() }
+                if (resume) {
+                    if (owner.herdrAppSizeMismatch) owner.reattachHerdrApp()
+                } else if (owner.status == ConnStatus.CONNECTED) {
+                    val token = owner.herdrAppControlToken
+                    val result =
+                        HerdrCoreManager
+                            .switchTerminal(
+                                host,
+                                repository,
+                                token,
+                                item.address,
+                                owner.session?.takeIf { it.isActive() } ?: source,
+                                ::workspaceAuth,
+                            ).getOrThrow()
+                    if (owner.herdrAppControlToken != token || owner !in sessionManager.sessions) return@launch
+                    owner.applyHerdrSwitchResult(item.address, result)
+                    if (result == HerdrSwitchResult.SAME && owner.herdrAppSizeMismatch) owner.reattachHerdrApp()
+                } else {
+                    owner.setPendingHerdrAppAddress(item.address)
+                    if (owner.status == ConnStatus.CLOSED || owner.status == ConnStatus.ERROR) owner.reconnect()
+                }
+                if (!resume) owner.updateHerdrAppSelection(item)
+                if (screen != origin || (origin == Screen.Home && (homeTab != HomeTab.WORKSPACE || workspace.connections)) || herdrMirror != preview) return@launch
+                herdrMirror = null
+                herdrSwitchOpen = false
+                currentTab = SessionTab.Terminal(owner)
+                navigate(Screen.Terminal)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scope.launch { snackbarHostState.showSnackbar(e.message ?: appStrings.workspace.unavailable) }
+            } finally {
+                workspace.busy = false
+            }
+        }
+    }
+
     val terminalTheme = TerminalThemes.ALL.getOrElse(settings.terminalThemeIndex) { TerminalThemes.ALL[0] }
-    val activeSessionCount =
-        sessionManager.sessions.count { isActiveStatus(it.status) } +
-            sessionManager.sftpSessions.count { it.session != null } +
-            screenSessions.size
+    val hostSessions =
+        buildList {
+            sessionManager.sessions.forEach { add(HostSessionItem.Terminal(it)) }
+            sessionManager.sftpSessions.forEach { add(HostSessionItem.Sftp(it.host, it.session, it.createdAt)) }
+            screenSessions.forEach { add(HostSessionItem.Screen(it)) }
+            hosts.filter { workspace.control(it) != null }.forEach { add(HostSessionItem.ReadOnly(it)) }
+        }
+    val activeSessionCount = hostSessions.count { it.isActive }
+    val workspaceAlerts =
+        hosts.sumOf { host ->
+            val snapshot = workspace.snapshots[host.id]
+            if (snapshot != null && workspace.source(host, sessionManager.sessions) != null) {
+                snapshot.items.count { WorkspaceTarget(host, it).attention }
+            } else {
+                val summary =
+                    sessionManager.sessions
+                        .lastOrNull {
+                            it.host.id == host.id && it.launchHerdrApp && it.status == ConnStatus.CONNECTED
+                        }?.herdrAppSummary
+                (summary?.blocked ?: 0) + (summary?.error ?: 0)
+            }
+        }
     val hasConnectedSshSession =
         sessionManager.sessions.any { it.status == ConnStatus.CONNECTED && it.moshSession == null }
 
@@ -1025,14 +1185,15 @@ fun AppRoot(repository: HostRepository) {
                                                     homeTab = HomeTab.HOSTS
                                                 }
                                                 HomeTabItem(
-                                                    appStrings.appTabConnections,
-                                                    Icons.Default.Cable,
-                                                    homeTab == HomeTab.CONNECTIONS,
+                                                    appStrings.workspace.title,
+                                                    Icons.Default.Dashboard,
+                                                    homeTab == HomeTab.WORKSPACE,
                                                     mono,
                                                     Modifier.weight(1f),
-                                                    badge = activeSessionCount,
+                                                    badge = if (workspaceAlerts > 0) workspaceAlerts else activeSessionCount,
+                                                    badgeAlert = workspaceAlerts > 0,
                                                 ) {
-                                                    homeTab = HomeTab.CONNECTIONS
+                                                    homeTab = HomeTab.WORKSPACE
                                                 }
                                                 HomeTabItem(
                                                     appStrings.appTabSettings,
@@ -1058,18 +1219,8 @@ fun AppRoot(repository: HostRepository) {
                                             HomeTab.HOSTS ->
                                                 HostListScreen(
                                                     hosts = hosts,
-                                                    hostSessions =
-                                                        (
-                                                            sessionManager.sessions.map { HostSessionItem.Terminal(it) } +
-                                                                sessionManager.sftpSessions.map {
-                                                                    HostSessionItem.Sftp(
-                                                                        it.host,
-                                                                        it.session,
-                                                                        it.createdAt,
-                                                                    )
-                                                                } +
-                                                                screenSessions.map { HostSessionItem.Screen(it) }
-                                                        ).groupBy { it.hostId },
+                                                    hostSessions = hostSessions.groupBy { it.hostId },
+                                                    onOpenWorkspace = ::showWorkspace,
                                                     onAdd = { navigate(Screen.Edit(null)) },
                                                     onEdit = { navigate(Screen.Edit(it.id)) },
                                                     onConnect = { host ->
@@ -1086,11 +1237,7 @@ fun AppRoot(repository: HostRepository) {
                                                             }
                                                         }
                                                     },
-                                                    onDisconnect = { host ->
-                                                        // 断开该主机全部会话：终端断开保留 + SFTP 释放（与「全部关闭」一致）
-                                                        sessionManager.closeAllForHost(host.id)
-                                                        closeScreenForHost(host)
-                                                    },
+                                                    onDisconnect = ::disconnectHost,
                                                     onOpenSession = { controller ->
                                                         // 卡片点击 = 用当前配置连这台主机：配置/凭据已变更的旧会话不复用，
                                                         // 用当前配置新建（旧会话保留在连接页，可手动关闭/重入）
@@ -1125,12 +1272,9 @@ fun AppRoot(repository: HostRepository) {
                                                     onOpenScreenSession = showScreenSession,
                                                     onStartSftp = { host -> connectSftp(host, null) },
                                                     onOpenScreen = openScreenFromHost,
-                                                    onCloseAllSessions = { host ->
-                                                        // 关闭该主机全部会话：终端断开保留 + SFTP 释放
-                                                        sessionManager.closeAllForHost(host.id)
-                                                        closeScreenForHost(host)
-                                                    },
+                                                    onCloseAllSessions = ::disconnectHost,
                                                     onDelete = { host ->
+                                                        workspace.release(host.id)
                                                         sessionManager.closeForHost(host.id)
                                                         closeScreenForHost(host)
                                                         SecretStore.delete(
@@ -1152,82 +1296,85 @@ fun AppRoot(repository: HostRepository) {
                                                         navigate(Screen.Services(host))
                                                     },
                                                     onOpenHerdrApp = { host ->
-                                                        herdrAppHost = host
                                                         herdrSwitchOpen = false
                                                         openHostTerminal(host, TerminalLaunchMode.HERDR_APP)
                                                     },
                                                 )
 
-                                            HomeTab.CONNECTIONS ->
-                                                ConnectionsScreen(
-                                                    sessions =
-                                                        sessionManager.sessions.map { HostSessionItem.Terminal(it) } +
-                                                            sessionManager.sftpSessions.map {
-                                                                HostSessionItem.Sftp(
-                                                                    it.host,
-                                                                    it.session,
-                                                                    it.createdAt,
-                                                                )
-                                                            } +
-                                                            screenSessions.map { HostSessionItem.Screen(it) },
-                                                    onOpen = { item ->
-                                                        when (item) {
-                                                            is HostSessionItem.Terminal -> {
-                                                                currentTab = SessionTab.Terminal(item.controller)
-                                                                navigate(Screen.Terminal)
-                                                            }
-                                                            is HostSessionItem.Sftp -> {
-                                                                // 连接页重入：用 entry 的 uiState（浏览状态/路径保留）
-                                                                val entry =
-                                                                    sessionManager.sftpSessions.firstOrNull {
-                                                                        it.host.id == item.host.id &&
-                                                                            it.session === item.session
-                                                                    }
-                                                                currentTab =
-                                                                    SessionTab.Sftp(
-                                                                        item.host,
-                                                                        item.session,
-                                                                        entry?.uiState ?: SftpUiState(),
-                                                                    )
-                                                                navigate(Screen.Terminal)
-                                                            }
-                                                            is HostSessionItem.Screen -> showScreenSession(item.entry)
-                                                        }
-                                                    },
-                                                    onClose = { item ->
-                                                        when (item) {
-                                                            is HostSessionItem.Terminal -> {
-                                                                if (item.isActive) {
-                                                                    sessionManager.disconnect(item.controller)
-                                                                } else {
-                                                                    sessionManager.remove(item.controller)
+                                            HomeTab.WORKSPACE ->
+                                                workspaceUi.SaveableStateProvider("workspace") {
+                                                    WorkspaceScreen(
+                                                        state = workspace,
+                                                        hosts = hosts,
+                                                        repository = repository,
+                                                        foreground = appInForeground && browsing && herdrMirror == null,
+                                                        onAddHost = { navigate(Screen.Edit(null)) },
+                                                        onConnect = ::connectWorkspace,
+                                                        onManage = ::openWorkspaceHost,
+                                                        onPreview = { if (!workspace.busy) herdrMirror = it },
+                                                        onAttach = ::takeOver,
+                                                        sessions = hostSessions,
+                                                        onOpen = { item ->
+                                                            when (item) {
+                                                                is HostSessionItem.ReadOnly -> showWorkspace(item.host)
+                                                                is HostSessionItem.Terminal -> {
+                                                                    currentTab = SessionTab.Terminal(item.controller)
+                                                                    navigate(Screen.Terminal)
                                                                 }
-                                                            }
-                                                            is HostSessionItem.Sftp -> {
-                                                                // 与终端同语义两段式：活跃=断开保留（重连恢复路径），
-                                                                // 已断开（session=null）=从列表移除
-                                                                val entry =
-                                                                    sessionManager.sftpSessions
-                                                                        .firstOrNull {
-                                                                            it.session === item.session ||
-                                                                                (
-                                                                                    item.session == null &&
-                                                                                        it.host.id == item.host.id
-                                                                                )
+                                                                is HostSessionItem.Sftp -> {
+                                                                    // 连接页重入：用 entry 的 uiState（浏览状态/路径保留）
+                                                                    val entry =
+                                                                        sessionManager.sftpSessions.firstOrNull {
+                                                                            it.host.id == item.host.id &&
+                                                                                it.session === item.session
                                                                         }
-                                                                when {
-                                                                    entry == null -> {}
-                                                                    entry.session != null ->
-                                                                        sessionManager.disconnectSftp(
-                                                                            entry,
+                                                                    currentTab =
+                                                                        SessionTab.Sftp(
+                                                                            item.host,
+                                                                            item.session,
+                                                                            entry?.uiState ?: SftpUiState(),
                                                                         )
-                                                                    else -> sessionManager.closeSftp(entry)
+                                                                    navigate(Screen.Terminal)
                                                                 }
+                                                                is HostSessionItem.Screen -> showScreenSession(item.entry)
                                                             }
-                                                            is HostSessionItem.Screen -> closeScreenForHost(item.entry.host)
-                                                        }
-                                                    },
-                                                )
+                                                        },
+                                                        onClose = { item ->
+                                                            when (item) {
+                                                                is HostSessionItem.ReadOnly -> workspace.release(item.hostId)
+                                                                is HostSessionItem.Terminal -> {
+                                                                    if (item.isActive) {
+                                                                        sessionManager.disconnect(item.controller)
+                                                                    } else {
+                                                                        sessionManager.remove(item.controller)
+                                                                    }
+                                                                }
+                                                                is HostSessionItem.Sftp -> {
+                                                                    // 与终端同语义两段式：活跃=断开保留（重连恢复路径），
+                                                                    // 已断开（session=null）=从列表移除
+                                                                    val entry =
+                                                                        sessionManager.sftpSessions
+                                                                            .firstOrNull {
+                                                                                it.session === item.session ||
+                                                                                    (
+                                                                                        item.session == null &&
+                                                                                            it.host.id == item.host.id
+                                                                                    )
+                                                                            }
+                                                                    when {
+                                                                        entry == null -> {}
+                                                                        entry.session != null ->
+                                                                            sessionManager.disconnectSftp(
+                                                                                entry,
+                                                                            )
+                                                                        else -> sessionManager.closeSftp(entry)
+                                                                    }
+                                                                }
+                                                                is HostSessionItem.Screen -> closeScreenForHost(item.entry.host)
+                                                            }
+                                                        },
+                                                    )
+                                                }
 
                                             HomeTab.SETTINGS ->
                                                 SettingsScreen(
@@ -1245,6 +1392,7 @@ fun AppRoot(repository: HostRepository) {
                                                     backgroundProtectionState = backgroundProtection,
                                                     subPage = settingsSubPage,
                                                     onOpenSub = { settingsSubPage = it },
+                                                    onHostsImported = ::refreshHosts,
                                                 )
                                         }
                                     }
@@ -1266,6 +1414,7 @@ fun AppRoot(repository: HostRepository) {
                                 existing = existing,
                                 repository = repository,
                                 onSave = { host, pw, key ->
+                                    if (pw.isNotBlank() || key.isNotBlank()) workspace.release(host.id)
                                     if (pw.isNotBlank()) {
                                         SecretStore.set(
                                             SECRET_SERVICE,
@@ -1324,7 +1473,7 @@ fun AppRoot(repository: HostRepository) {
                                     (current as? SessionTab.Terminal)
                                         ?.controller
                                         ?.takeIf { it.launchMode == TerminalLaunchMode.HERDR_APP }
-                                val activeHerdrHost = herdrAppHost?.takeIf { it.id == currentHost.id } ?: currentHost
+                                val activeHerdrHost = currentHost
                                 // Herdr App 连接就绪、回前台及前台停留期间定期同步列表：
                                 // 1) 顶栏实时更新 workspace/tab 与活跃 agent 汇总；
                                 // 2) 监测到桌面端接管了窗口尺寸时亮出 fit 按钮，回前台时自动重新适配手机宽度避免折行重复。
@@ -1336,7 +1485,7 @@ fun AppRoot(repository: HostRepository) {
                                 ) {
                                     val ctrl = herdrAppTerminal ?: return@LaunchedEffect
                                     val cached = HerdrCoreManager.cachedTerminals(activeHerdrHost.id)
-                                    if (cached.isNotEmpty()) {
+                                    if (cached.isNotEmpty() && ctrl.herdrAppAddress == null && !ctrl.herdrNeedsSelection) {
                                         ctrl.syncHerdrAppTerminals(cached)
                                     }
                                     if (ctrl.status != ConnStatus.CONNECTED || !appInForeground) return@LaunchedEffect
@@ -1350,22 +1499,13 @@ fun AppRoot(repository: HostRepository) {
                                                     repository = repository,
                                                     activeSession = activeSsh,
                                                 ).onSuccess { list ->
+                                                    if (ctrl.session !== activeSsh || ctrl.status != ConnStatus.CONNECTED) return@onSuccess
+                                                    workspace.update(activeHerdrHost, activeSsh, list)
                                                     val prevAddr = ctrl.herdrAppAddress
                                                     ctrl.syncHerdrAppTerminals(list)
                                                     if (prevAddr != null && list.none { it.address == prevAddr }) {
-                                                        val next = list.firstOrNull()
-                                                        if (next != null) {
-                                                            HerdrCoreManager
-                                                                .switchTerminal(
-                                                                    host = activeHerdrHost,
-                                                                    repository = repository,
-                                                                    controlToken = ctrl.herdrAppControlToken,
-                                                                    address = next.address,
-                                                                    activeSession = activeSsh,
-                                                                ).onSuccess { res ->
-                                                                    ctrl.applyHerdrSwitchResult(next.address, res)
-                                                                }
-                                                        }
+                                                        herdrSwitchOpen = true
+                                                        scope.launch { snackbarHostState.showSnackbar(appStrings.workspace.ended) }
                                                     } else if (autoFitPending && ctrl.herdrAppSizeMismatch) {
                                                         ctrl.reattachHerdrApp()
                                                     }
@@ -1382,6 +1522,10 @@ fun AppRoot(repository: HostRepository) {
                                     settings = settings,
                                     repository = repository,
                                     onBack = {
+                                        if (herdrSwitchOpen) {
+                                            herdrSwitchOpen = false
+                                            return@TerminalScreen
+                                        }
                                         // 返回优先弹 tab 历史（SFTP/屏幕 → 回到上一个终端 tab），
                                         // 栈空才回首页
                                         val prevId = tabHistory.removeLastOrNull()
@@ -1576,8 +1720,15 @@ fun AppRoot(repository: HostRepository) {
                                                     isSwitchOpen = herdrSwitchOpen,
                                                     sizeMismatch = herdrAppTerminal.herdrAppSizeMismatch,
                                                     onFit = { herdrAppTerminal.reattachHerdrApp() },
+                                                    host = currentHost,
+                                                    hosts = hosts,
+                                                    onWorkspace = { selected ->
+                                                        showWorkspace(selected)
+                                                        herdrSwitchOpen = false
+                                                        tabHistory.clear()
+                                                        navigateBack()
+                                                    },
                                                     onSwitch = {
-                                                        herdrAppHost = activeHerdrHost
                                                         herdrSwitchOpen = !herdrSwitchOpen
                                                     },
                                                 )
@@ -1621,6 +1772,9 @@ fun AppRoot(repository: HostRepository) {
                                                     activeAddress = herdrAppTerminal.herdrAppAddress,
                                                     onReattach = { herdrAppTerminal.reattachHerdrApp() },
                                                     onTerminalsUpdated = { list ->
+                                                        herdrAppTerminal.session?.takeIf { it.isActive() }?.let {
+                                                            workspace.update(activeHerdrHost, it, list)
+                                                        }
                                                         herdrAppTerminal.syncHerdrAppTerminals(list)
                                                     },
                                                     onActiveTerminalClosed = { fallback ->
@@ -1658,7 +1812,7 @@ fun AppRoot(repository: HostRepository) {
                                                         if (observe) {
                                                             // 只读：可滚动回看的文本镜像（不抢占视图、能看历史）
                                                             herdrMirror =
-                                                                item.address to "${item.spaceName} · ${item.tabName}"
+                                                                WorkspaceTarget(activeHerdrHost, item)
                                                             return@HerdrSpacesScreen
                                                         }
                                                         // 留在原 tab 原地切换 pane，不新建会话也不新建 tab
@@ -1724,26 +1878,18 @@ fun AppRoot(repository: HostRepository) {
                     }
                 }
 
-                herdrMirror?.let { (addr, mirrorTitle) ->
-                    val mirrorHost = herdrAppHost ?: hosts.firstOrNull() ?: return@let
+                herdrMirror?.let { target ->
                     HerdrMirrorScreen(
-                        host = mirrorHost,
+                        target = target,
+                        workspace = workspace,
                         repository = repository,
-                        address = addr,
-                        title = mirrorTitle,
-                        activeSessionProvider = {
-                            sessionManager.sessions
-                                .firstOrNull {
-                                    it.host.id == mirrorHost.id && it.session?.isActive() == true
-                                }?.session
-                        },
-                        onAuthPrompt = { prompt ->
-                            val req = AuthPromptRequest(prompt)
-                            withContext(Dispatchers.Main) { sftpAuth = req }
-                            req.deferred.await()
-                        },
+                        activeSession = workspace.source(target.host, sessionManager.sessions),
+                        allowFallback = screen == Screen.Terminal,
+                        onAuthPrompt = ::workspaceAuth,
+                        foreground = appInForeground,
+                        busy = workspace.busy,
+                        onTakeOver = { takeOver(target) },
                         onBack = { herdrMirror = null },
-                        modifier = Modifier.fillMaxSize(),
                     )
                 }
 
